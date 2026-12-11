@@ -1,0 +1,16 @@
+{
+  "name": "Launch TMF — Cadence Clinical",
+  "short_name": "Launch TMF",
+  "description": "AI ALCOA+ Document QC, Cross-Document DOA/1572/CV/License Reconciliation & 21 CFR Part 11 eTMF Filing Agent",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0b1424",
+  "theme_color": "#14b8a6",
+  "icons": [
+    {
+      "src": "icons/cadence-mark.svg",
+      "sizes": "any",
+      "type": "image/svg+xml"
+    }
+  ]
+}

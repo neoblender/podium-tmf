@@ -1,0 +1,15 @@
+{
+  "name": "launch-tmf",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Launch TMF by Cadence Clinical — AI ALCOA+ Document QC, Holding Pen Remediation, DIA & Custom TOC Auto-Filing, Cross-Document DOA/1572/CV/License Reconciliation & 21 CFR Part 11 eTMF",
+  "scripts": {
+    "build": "rm -rf public && mkdir -p public && cp index.html styles.css manifest.webmanifest public/ && cp -R js icons public/"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "latest",
+    "@netlify/database": "latest",
+    "@netlify/functions": "^5.2.0"
+  }
+}

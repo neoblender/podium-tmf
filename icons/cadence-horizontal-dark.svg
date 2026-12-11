@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="32 34 730 212" width="730" height="212">
+<defs>
+<linearGradient id="gb" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#5BB8F5"/><stop offset="1" stop-color="#4F7DF9"/></linearGradient>
+<linearGradient id="gm" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#7FE7D0"/><stop offset="1" stop-color="#5FD3A6"/></linearGradient>
+</defs>
+<path d="M202.7 72.7 A92 92 0 1 0 202.7 207.3" fill="none" stroke="url(#gb)" stroke-width="18" stroke-linecap="round"/>
+<path d="M181.6 95.4 A61 61 0 1 0 181.6 184.6" fill="none" stroke="url(#gm)" stroke-width="13" stroke-linecap="round"/>
+<line x1="107.5" y1="140" x2="107.5" y2="125.0" stroke="#FFFFFF" stroke-width="9" stroke-linecap="round"/>
+<line x1="120.5" y1="140" x2="120.5" y2="110.0" stroke="#FFFFFF" stroke-width="9" stroke-linecap="round"/>
+<line x1="133.5" y1="140" x2="133.5" y2="125.0" stroke="#FFFFFF" stroke-width="9" stroke-linecap="round"/>
+<line x1="146.5" y1="140" x2="146.5" y2="155.0" stroke="#FFFFFF" stroke-width="9" stroke-linecap="round"/>
+<line x1="159.5" y1="140" x2="159.5" y2="170.0" stroke="#FFFFFF" stroke-width="9" stroke-linecap="round"/>
+<line x1="172.5" y1="140" x2="172.5" y2="155.0" stroke="#FFFFFF" stroke-width="9" stroke-linecap="round"/>
+<text x="285" y="150" font-family="Inter, 'Helvetica Neue', Helvetica, Arial, sans-serif" font-weight="700" font-size="100" letter-spacing="-2" fill="#FFFFFF">Cadence</text>
+<text x="290" y="212" font-family="Inter, 'Helvetica Neue', Helvetica, Arial, sans-serif" font-weight="600" font-size="40" letter-spacing="15" fill="#7FE7D0">CLINICAL</text></svg>

@@ -1,0 +1,195 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Launch TMF — AI ALCOA+ Document QC, Holding Pen, Cross-Doc DOA/1572/CV Reconciliation &amp; 21 CFR Part 11 eTMF | Cadence Clinical</title>
+  <meta name="description" content="Intelligent eTMF document intake, configurable ALCOA+ & study quality checks, Holding Pen remediation, DIA & custom TOC auto-classification, Claude Opus 5.5 DOA/1572/CV/Medical License cross-document reconciliation, and 21 CFR Part 11 electronic filing." />
+  <link rel="icon" type="image/svg+xml" href="icons/cadence-mark.svg" />
+  <link rel="manifest" href="manifest.webmanifest" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <!-- Auth / SSO / First-Time Admin Setup Gate -->
+  <div id="authGate" class="auth-gate hidden">
+    <div class="auth-card">
+      <div class="auth-brand">
+        <a href="https://cadenceclinical.com" title="Return to CadenceClinical.com Home" style="display:inline-block;text-decoration:none">
+          <img src="icons/cadence-horizontal-light.svg" alt="Cadence Clinical" class="auth-logo" />
+        </a>
+        <span class="module-pill">🗂️ Launch TMF</span>
+      </div>
+      <h1 id="authTitle">Sign in to Launch TMF</h1>
+      <p class="auth-sub">AI ALCOA+ Document QC, Holding Pen Remediation, DIA &amp; Custom TOC Auto-Filing, DOA/1572/CV Reconciliation &amp; 21 CFR Part 11 eTMF.</p>
+      <div id="authError" class="auth-error hidden"></div>
+      <form id="authForm">
+        <div id="setupFields" class="hidden">
+          <div class="grid-2">
+            <label class="field"><span>First Name</span><input type="text" id="authFirstName" placeholder="David" /></label>
+            <label class="field"><span>Last Name</span><input type="text" id="authLastName" placeholder="Nader" /></label>
+          </div>
+          <label class="field"><span>Functional Title</span><input type="text" id="authTitleInput" value="Head of TMF Quality & Regulatory Operations" /></label>
+          <label class="field"><span>Organization</span><input type="text" id="authOrg" value="Cadence Clinical" /></label>
+        </div>
+        <label class="field"><span>Work Email</span><input type="email" id="authEmail" required placeholder="you@company.com" autocomplete="username" /></label>
+        <label class="field"><span>Password</span><input type="password" id="authPassword" required placeholder="••••••••" autocomplete="current-password" /></label>
+        <button type="submit" id="authSubmitBtn" class="btn btn-primary btn-block">Sign In</button>
+      </form>
+      <div class="auth-footer">
+        <span>Cadence Clinical Suite SSO · </span>
+        <a href="https://cadenceclinical.com/workspace.html">Podium Home ↗</a>
+      </div>
+    </div>
+  </div>
+
+  <!-- Main Workspace Shell -->
+  <div id="appShell" class="app-shell">
+    <aside class="sidebar">
+      <div class="sidebar-brand">
+        <a href="https://cadenceclinical.com/workspace.html" title="Return to Podium Home (Switch Modules)" style="display:inline-block;text-decoration:none">
+          <img src="icons/cadence-horizontal-dark.svg" alt="Cadence Clinical" class="brand-logo" />
+        </a>
+        <div class="brand-module-row">
+          <span class="module-badge">🗂️ LAUNCH TMF</span>
+          <span id="modeBadge" class="env-pill">Preview</span>
+        </div>
+      </div>
+
+      <div class="study-switcher-box">
+        <div class="switcher-header">
+          <span>ACTIVE STUDY eTMF</span>
+          <button type="button" id="btnNewStudy" class="mini-link-btn">+ New Study</button>
+        </div>
+        <select id="studySelect" class="study-select" aria-label="Select active study"></select>
+        <div id="studyMetaStrip" class="study-meta-strip"></div>
+      </div>
+
+      <nav class="nav-list" aria-label="Launch TMF Workstream">
+        <div class="nav-section-label">AI INTAKE &amp; TRIAGE PIPELINE</div>
+        <button type="button" class="nav-item active" data-view="intake">
+          <span class="nav-step">📥</span>
+          <span class="nav-copy">
+            <strong>ALCOA+ Intake &amp; Rules</strong>
+            <small>Drop Zone &amp; Custom QC Builder</small>
+          </span>
+          <span id="badgeRulesCount" class="nav-count">13</span>
+        </button>
+        <button type="button" class="nav-item" data-view="holding">
+          <span class="nav-step">🛑</span>
+          <span class="nav-copy">
+            <strong>Remediation Holding Pen</strong>
+            <small>Failed QC Exceptions &amp; Fixes</small>
+          </span>
+          <span id="badgeHoldingCount" class="nav-count nav-count-danger">0</span>
+        </button>
+        <button type="button" class="nav-item" data-view="staging">
+          <span class="nav-step">✅</span>
+          <span class="nav-copy">
+            <strong>Ready to Be Processed</strong>
+            <small>Accept or Amend &amp; Part 11 File</small>
+          </span>
+          <span id="badgeStagingCount" class="nav-count nav-count-emerald">0</span>
+        </button>
+
+        <div class="nav-section-label">INSPECTION INTELLIGENCE &amp; CABINET</div>
+        <button type="button" class="nav-item" data-view="reconcile">
+          <span class="nav-step">🔗</span>
+          <span class="nav-copy">
+            <strong>Cross-Doc Check (DOA/1572)</strong>
+            <small>DOA ↔ 1572 ↔ CV ↔ Med License</small>
+          </span>
+          <span id="badgeReconcileGaps" class="nav-count nav-count-amber">0</span>
+        </button>
+        <button type="button" class="nav-item" data-view="cabinet">
+          <span class="nav-step">🗂️</span>
+          <span class="nav-copy">
+            <strong>eTMF Cabinet &amp; DIA TOC</strong>
+            <small>11-Zone Filing Tree &amp; Custom TOC</small>
+          </span>
+          <span id="badgeCabinetCount" class="nav-count">0</span>
+        </button>
+        <button type="button" class="nav-item" data-view="copilot">
+          <span class="nav-step">✨</span>
+          <span class="nav-copy">
+            <strong>Opus 5.5 TMF Search &amp; AI</strong>
+            <small>Semantic Search &amp; Cross-Checks</small>
+          </span>
+          <span class="nav-count nav-count-ai">Opus 5.5</span>
+        </button>
+        <button type="button" class="nav-item" data-view="audit">
+          <span class="nav-step">🔏</span>
+          <span class="nav-copy">
+            <strong>21 CFR Part 11 Audit Trail</strong>
+            <small>SHA-256 Signatures &amp; Diffs</small>
+          </span>
+          <span id="badgeAuditCount" class="nav-count">0</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-suite-links">
+        <div class="nav-section-label">CONNECTED CADENCE SUITE</div>
+        <a href="https://cadenceclinical.com/workspace.html" class="suite-link suite-link-home">⊞ Podium Home (Switch Module)</a>
+        <a href="https://podium-plans.netlify.app" target="_blank" rel="noopener" class="suite-link">📘 Podium Plans &amp; Manuals ↗</a>
+        <a href="https://podium-select.netlify.app" target="_blank" rel="noopener" class="suite-link">🎯 Podium Select (CDA/SQV) ↗</a>
+        <a href="https://sitepulse-ssu.netlify.app" target="_blank" rel="noopener" class="suite-link">🚀 Podium Activate (SSU) ↗</a>
+        <a id="sidebarAdminLink" href="https://cadenceclinical-admin.netlify.app" target="_blank" rel="noopener" class="suite-link hidden">🛡️ Open Cadence Admin ↗</a>
+        <button type="button" id="btnAskSupport" class="suite-link support-btn">💬 Ask Cadence Support</button>
+      </div>
+
+      <div class="sidebar-user">
+        <div class="user-meta">
+          <div id="userAvatar" class="user-avatar">DN</div>
+          <div class="user-text">
+            <strong id="userName">David Nader</strong>
+            <small id="userRole">Head of TMF Operations</small>
+          </div>
+        </div>
+        <div class="user-actions">
+          <button type="button" id="btnResetDemo" class="icon-link-btn" title="Reset sample eTMF data">↺ Reset</button>
+          <button type="button" id="btnLogout" class="icon-link-btn" title="Sign out">Sign Out</button>
+        </div>
+      </div>
+    </aside>
+
+    <!-- Main Area -->
+    <main class="main-area">
+      <header class="topbar">
+        <div class="topbar-left">
+          <div class="topbar-title-row">
+            <span id="topbarStudyChip" class="study-chip">ONC-301</span>
+            <h1 id="viewTitle">ALCOA+ Document Intake &amp; Quality Rules Engine</h1>
+          </div>
+          <p id="viewSubtitle" class="topbar-sub">Ingest trial or site documents, run configurable ALCOA+ &amp; study-specific checks, and auto-route exceptions vs. QC-passed staging packages.</p>
+        </div>
+        <div class="topbar-right">
+          <button type="button" id="btnTopCustomizeToc" class="btn btn-outline btn-sm">⚙️ Customize / Upload TMF TOC</button>
+          <button type="button" id="btnTopQuickCopilot" class="btn btn-indigo-soft btn-sm">✨ Ask Claude Opus 5.5</button>
+          <button type="button" id="btnTopUploadDoc" class="btn btn-primary btn-sm">+ Ingest Document(s)</button>
+        </div>
+      </header>
+
+      <!-- Global Hidden File Input for Quick Ingest -->
+      <input type="file" id="globalFileInput" multiple accept=".pdf,.docx,.doc,.txt,.csv,.json,.png,.jpg,.jpeg" class="hidden" />
+
+      <!-- Dynamic Workspace Container -->
+      <div id="workspaceRoot" class="workspace-root"></div>
+    </main>
+  </div>
+
+  <!-- Modal Host -->
+  <div id="modalBackdrop" class="modal-backdrop hidden">
+    <div id="modalDialog" class="modal-dialog" role="dialog" aria-modal="true"></div>
+  </div>
+
+  <!-- Toast Host -->
+  <div id="toastHost" class="toast-host"></div>
+
+  <script src="js/tmfReferenceModel.js"></script>
+  <script src="js/sampleTmf.js"></script>
+  <script src="js/api.js"></script>
+  <script src="js/app.js"></script>
+</body>
+</html>
