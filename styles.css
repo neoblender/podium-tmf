@@ -636,10 +636,62 @@ html, body {
   background: #fff;
   border-radius: 16px;
   width: 100%;
-  max-width: 760px;
-  max-height: 90vh;
+  max-width: 860px;
+  max-height: 92vh;
   overflow-y: auto;
   box-shadow: 0 24px 64px rgba(0, 0, 0, 0.35);
+}
+.modal-dialog.modal-wide {
+  max-width: 1180px;
+}
+
+.inspector-banner {
+  background: linear-gradient(90deg, #78350f 0%, #b45309 100%);
+  color: #fffbeb;
+  padding: 10px 24px;
+  font-size: 12.5px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.pdf-viewer-frame {
+  width: 100%;
+  height: 510px;
+  border: 1px solid #1e293b;
+  border-radius: 10px;
+  background: #0f172a;
+}
+
+.progress-track {
+  width: 100%;
+  height: 9px;
+  background: #e2e8f0;
+  border-radius: 999px;
+  overflow: hidden;
+}
+.progress-fill {
+  height: 100%;
+  background: linear-gradient(90deg, var(--teal-500), var(--emerald-600));
+  border-radius: 999px;
+}
+
+.lineage-chain {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 10px 12px;
+  background: #f8fafc;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  margin-bottom: 12px;
+}
+
+.firewall-row td {
+  background: #fff8f8 !important;
+  color: #64748b;
 }
 .modal-header {
   padding: 16px 20px;

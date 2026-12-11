@@ -26,12 +26,20 @@
       sub: 'Continuously cross-check site Delegation Logs against Form FDA 1572 Section 1/6, CVs, Medical/Professional Licenses, and GCP Certificates.',
     },
     cabinet: {
-      title: 'Official eTMF Cabinet & Customizable DIA Reference Model TOC',
-      sub: 'Browse filed records across Zones 01–11, verify core completeness & expiring credentials, or upload/customize a study-specific TMF Index.',
+      title: 'Authoritative eTMF Vault — WORM Binary PDFs, Version Lineage & DIA TOC',
+      sub: 'Primary regulated eTMF System of Record: inspect embedded PDFs, verify SHA-256 WORM integrity, trace v1.0 → v2.0 supersession, and customize the 11-zone DIA TOC.',
+    },
+    edl: {
+      title: 'Dynamic Expected Document List (EDL) & Live TMF Inspection Health',
+      sub: 'Auto-generated Trial, Country & Site placeholders with live % Completeness, Contemporaneous Filing Timeliness, and First-Time ALCOA+ Pass Rate.',
+    },
+    inspector: {
+      title: 'FDA / EMA Regulatory Inspector Room, Unblinded Firewall & CSA Validation',
+      sub: 'Enforce Blinded vs. Unblinded security isolation, issue time-boxed Read-Only BIMO Inspector Passes, and execute live FDA CSA (IQ/OQ/PQ) validation tests.',
     },
     veeva: {
-      title: 'Veeva Vault eTMF Connector & Remote Model Context Protocol (/mcp) Server',
-      sub: 'Auto-file 21 CFR Part 11 approved records into Veeva Vault Clinical (type__v / subtype__v / classification__v), query Vault via VQL, and manage scoped MCP agent keys.',
+      title: 'Optional External Partner Export Bridge & Remote MCP Server (/mcp)',
+      sub: 'Podium TMF is your primary eTMF Vault of Record — optionally mirror approved subsets to an external partner system or connect AI agents via /mcp.',
     },
     copilot: {
       title: 'Claude Opus 5.5 — Semantic TMF Search & Cross-Document Intelligence',
@@ -60,7 +68,15 @@
     cabinetLevelFilter: 'ALL',
     cabinetSiteFilter: 'ALL',
     cabinetExpiryFilter: 'ALL',
+    cabinetLifecycleFilter: 'ALL',
     cabinetSearch: '',
+    edlStatusFilter: 'ALL',
+    edlLevelFilter: 'ALL',
+    edlSiteFilter: 'ALL',
+    blindingClearance: 'unblinded', // 'unblinded' | 'blinded'
+    activeInspectorPass: null,      // when set, enforces strict read-only scoped Inspector Room mode
+    csaReport: null,
+    activePdfObjectUrl: null,
     auditSearch: '',
     auditActionFilter: 'ALL',
     copilotMessages: [],
@@ -98,15 +114,37 @@
     setTimeout(() => { if (el.parentNode) el.remove(); }, 4200);
   }
 
-  function openModal(html) {
+  function openModal(html, opts) {
     const bd = document.getElementById('modalBackdrop');
     const dlg = document.getElementById('modalDialog');
+    dlg.classList.toggle('modal-wide', Boolean(opts && opts.wide));
     dlg.innerHTML = html;
     bd.classList.remove('hidden');
   }
 
   function closeModal() {
+    if (state.activePdfObjectUrl) {
+      try { URL.revokeObjectURL(state.activePdfObjectUrl); } catch (_e) {}
+      state.activePdfObjectUrl = null;
+    }
     document.getElementById('modalBackdrop').classList.add('hidden');
+  }
+
+  function isInspectorReadOnly() {
+    return Boolean(state.activeInspectorPass) || (state.user && state.user.role === 'read_only');
+  }
+
+  function canViewUnblindedRecords() {
+    if (state.activeInspectorPass) return Boolean(state.activeInspectorPass.allowUnblinded);
+    return state.blindingClearance === 'unblinded';
+  }
+
+  function assertWritable() {
+    if (isInspectorReadOnly()) {
+      showToast('👁️ Regulatory Inspector Room is strictly Read-Only (21 CFR Part 11). Exit Inspector View to make changes.', 'warning');
+      return false;
+    }
+    return true;
   }
 
   function getActiveStudy() {
@@ -174,12 +212,31 @@
     }
   }
 
-  async function ingestDocumentPayload(fileName, contentText, fileSizeKb, ingestedByLabel) {
+  async function ingestDocumentPayload(fileName, contentText, fileSizeKb, ingestedByLabel, rawOpts) {
+    if (!assertWritable()) return;
     const study = getActiveStudy();
     if (!study) return;
 
-    showToast(`Running ALCOA+ & Study QC on ${fileName}...`);
-    const sha256 = await window.TMF_API.sha256Hex(`${fileName}::${contentText}`);
+    showToast(`Locking WORM SHA-256 & running ALCOA+ QC on ${fileName}...`);
+    const opts = rawOpts || {};
+    let sha256 = opts.precomputedSha256 || '';
+    let binaryStored = false;
+    let mimeType = opts.mimeType || 'application/pdf';
+    const inferredBlinding = opts.blindingAccess || (/\bunblinded\b|randomization\s+seed|kit\s+dispensing|kit\s+allocation/i.test(`${fileName} ${contentText}`) ? 'unblinded' : 'blinded');
+
+    if (opts.bytesUint8 && window.TMF_VAULT_ENGINE) {
+      const wormRes = await window.TMF_VAULT_ENGINE.storeBinaryWorm({
+        studyCode: study.code,
+        fileName,
+        mimeType,
+        bytesUint8: opts.bytesUint8,
+        blinding: inferredBlinding,
+      });
+      sha256 = wormRes.sha256;
+      binaryStored = true;
+    } else if (!sha256) {
+      sha256 = await window.TMF_API.sha256Hex(`${fileName}::${contentText}`);
+    }
 
     // Try Claude Opus 5.5 live classification + QC first, with deterministic fallback
     let analysis = await window.TMF_API.callClaudeOpusTmf('classify_and_qc', {
@@ -207,6 +264,10 @@
     } else {
       analysis.sha256 = sha256;
     }
+    analysis.proposed.blindingAccess = inferredBlinding;
+    if (opts.presetOverrides) {
+      Object.assign(analysis.proposed, opts.presetOverrides);
+    }
 
     const nowUtc = new Date().toISOString();
     const actorLabel = ingestedByLabel || `${state.user.firstName} ${state.user.lastName}`.trim();
@@ -219,6 +280,8 @@
         originalFileName: fileName,
         fileSizeKb: fileSizeKb || Math.max(48, Math.round(contentText.length / 8)),
         sha256,
+        binaryStored,
+        mimeType,
         remediationStatus: 'Awaiting Site Fix',
         assignedOwner: analysis.proposed.piName || 'TMF Quality Queue',
         queryNote: '',
@@ -252,6 +315,8 @@
         originalFileName: fileName,
         fileSizeKb: fileSizeKb || Math.max(64, Math.round(contentText.length / 8)),
         sha256,
+        binaryStored,
+        mimeType,
         aiConfidence: analysis.aiConfidence || 97,
         aiRationale: analysis.aiRationale || 'Classified via DIA/Custom TMF Reference Model & passed all active ALCOA+ checks.',
         extractedText: contentText,
@@ -280,11 +345,20 @@
     }
   }
 
-  async function handleFileListUpload(fileList) {
+  async function handleFileListUpload(fileList, presetOverrides) {
+    if (!assertWritable()) return;
     const files = Array.from(fileList || []);
     for (const f of files) {
       const text = await extractReadableTextFromFile(f);
-      await ingestDocumentPayload(f.name, text, Math.max(12, Math.round(f.size / 1024)));
+      let bytesUint8 = null;
+      try {
+        bytesUint8 = new Uint8Array(await f.arrayBuffer());
+      } catch (_e) { /* fallback */ }
+      await ingestDocumentPayload(f.name, text, Math.max(12, Math.round(f.size / 1024)), undefined, {
+        bytesUint8,
+        mimeType: f.type || (f.name.toLowerCase().endsWith('.pdf') ? 'application/pdf' : 'application/octet-stream'),
+        presetOverrides,
+      });
     }
   }
 
@@ -325,14 +399,37 @@
       document.getElementById('badgeHoldingCount').textContent = String((study.holdingPen || []).length);
       document.getElementById('badgeStagingCount').textContent = String((study.stagingQueue || []).length);
       document.getElementById('badgeCabinetCount').textContent = String((study.filedDocuments || []).length);
+      if (window.TMF_VAULT_ENGINE) {
+        const edl = window.TMF_VAULT_ENGINE.computeStudyEdlAndHealth(study);
+        const edlBadge = document.getElementById('badgeEdlPct');
+        if (edlBadge) edlBadge.textContent = `${edl.completenessPct}%`;
+      }
       const veevaSyncedCount = (study.filedDocuments || []).filter((d) => d.veevaVaultSync && d.veevaVaultSync.synced).length;
       const veevaBadgeEl = document.getElementById('badgeVeevaCount');
-      if (veevaBadgeEl) veevaBadgeEl.textContent = `${veevaSyncedCount}/${(study.filedDocuments || []).length}`;
+      if (veevaBadgeEl) veevaBadgeEl.textContent = veevaSyncedCount > 0 ? `${veevaSyncedCount}` : 'Opt';
       document.getElementById('badgeAuditCount').textContent = String((study.auditTrail || []).length);
 
       const matrix = window.TMF_API.computeSiteReconciliationMatrix(study);
       const totalGaps = matrix.reduce((acc, s) => acc + s.criticalCount + s.warningCount, 0);
       document.getElementById('badgeReconcileGaps').textContent = String(totalGaps);
+    }
+
+    // Blinding Clearance & Inspector Banner UI
+    const blindBtn = document.getElementById('btnToggleBlinding');
+    if (blindBtn) {
+      const unb = canViewUnblindedRecords();
+      blindBtn.textContent = unb ? '🔓 Clearance: Unblinded' : '🔒 Clearance: Blinded Team';
+      blindBtn.className = unb ? 'btn btn-outline btn-sm' : 'btn btn-rose-soft btn-sm';
+    }
+    const inspBanner = document.getElementById('inspectorModeBanner');
+    if (inspBanner) {
+      if (state.activeInspectorPass) {
+        inspBanner.classList.remove('hidden');
+        document.getElementById('inspectorBannerDetail').textContent =
+          `Auditor: ${state.activeInspectorPass.inspectorName} (${state.activeInspectorPass.agency}) · Zones: ${state.activeInspectorPass.allowedZones.join(', ')} · Sites: ${state.activeInspectorPass.allowedSites} · ${state.activeInspectorPass.allowUnblinded ? 'Unblinded Permitted' : 'Unblinded Firewalled'}`;
+      } else {
+        inspBanner.classList.add('hidden');
+      }
     }
 
     const hdr = VIEW_HEADERS[state.currentView] || VIEW_HEADERS.intake;
@@ -356,8 +453,10 @@
     if (state.currentView === 'intake') renderIntakeView(root, study);
     else if (state.currentView === 'holding') renderHoldingPenView(root, study);
     else if (state.currentView === 'staging') renderStagingQueueView(root, study);
+    else if (state.currentView === 'edl') renderEdlHealthView(root, study);
     else if (state.currentView === 'reconcile') renderReconcileView(root, study);
     else if (state.currentView === 'cabinet') renderCabinetView(root, study);
+    else if (state.currentView === 'inspector') renderInspectorAndCsaView(root, study);
     else if (state.currentView === 'veeva') renderVeevaMcpView(root, study);
     else if (state.currentView === 'copilot') renderCopilotView(root, study);
     else if (state.currentView === 'audit') renderAuditTrailView(root, study);
@@ -423,6 +522,13 @@
             <strong style="font-size:12px;color:#334155">⚡ 1-Click Test Packets:</strong>
             ${window.TMF_SAMPLE_DATA.SAMPLE_INTAKE_PACKETS.map((pkt) => `
               <button type="button" class="btn btn-outline btn-sm" data-sample-packet="${esc(pkt.key)}">${esc(pkt.label)}</button>
+            `).join('')}
+          </div>
+
+          <div class="sample-packets-bar" style="background:linear-gradient(135deg,#f0fdfa 0%,#eef2ff 100%);border-color:#99f6e4;margin-top:10px">
+            <strong style="font-size:12px;color:#0f766e">🔗 Zero-Re-Entry Auto-Filing from Connected Cadence Suite:</strong>
+            ${(window.TMF_VAULT_ENGINE ? window.TMF_VAULT_ENGINE.SUITE_AUTOFILING_PACKAGES : []).map((pkg) => `
+              <button type="button" class="btn btn-outline btn-sm" style="background:#fff" data-suite-autofiling="${esc(pkg.key)}" title="Source: ${esc(pkg.sourceModule)}">${esc(pkg.label)}</button>
             `).join('')}
           </div>
         </div>
@@ -537,6 +643,17 @@
       btn.addEventListener('click', async () => {
         const pkt = window.TMF_SAMPLE_DATA.SAMPLE_INTAKE_PACKETS.find((p) => p.key === btn.dataset.samplePacket);
         if (pkt) await ingestDocumentPayload(pkt.fileName, pkt.content, 320, 'Sample Intake Packet');
+      });
+    });
+
+    root.querySelectorAll('[data-suite-autofiling]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const pkg = (window.TMF_VAULT_ENGINE ? window.TMF_VAULT_ENGINE.SUITE_AUTOFILING_PACKAGES : []).find((p) => p.key === btn.dataset.suiteAutofiling);
+        if (pkg) {
+          await ingestDocumentPayload(pkg.fileName, pkg.content, 410, `${pkg.sourceModule} Auto-Handoff`, {
+            blindingAccess: pkg.blindingAccess || 'blinded',
+          });
+        }
       });
     });
 
@@ -1205,8 +1322,11 @@
                 <input type="date" id="stgExpDate" value="${esc(draft.expirationDate || '')}" class="${draft.expirationDate !== sel.proposed.expirationDate ? 'modified-field' : ''}" />
               </label>
               <label class="field">
-                <span>Document Language</span>
-                <input type="text" id="stgLanguage" value="${esc(draft.language || 'English')}" class="${draft.language !== sel.proposed.language ? 'modified-field' : ''}" />
+                <span>Blinding Security Firewall</span>
+                <select id="stgBlindingSelect">
+                  <option value="blinded" ${draft.blindingAccess !== 'unblinded' ? 'selected' : ''}>🔓 Blinded — Standard Study Team</option>
+                  <option value="unblinded" ${draft.blindingAccess === 'unblinded' ? 'selected' : ''}>🔒 Unblinded Restricted (Pharmacy / IRT / DMC)</option>
+                </select>
               </label>
             </div>
 
@@ -1277,7 +1397,8 @@
       draft.version = document.getElementById('stgVersion').value.trim();
       draft.documentDate = document.getElementById('stgDocDate').value;
       draft.expirationDate = document.getElementById('stgExpDate').value;
-      draft.language = document.getElementById('stgLanguage').value.trim();
+      const blindSel = document.getElementById('stgBlindingSelect');
+      if (blindSel) draft.blindingAccess = blindSel.value;
 
       if (rebuildName) {
         const ext = (sel.originalFileName.split('.').pop() || 'pdf').toLowerCase();
@@ -1299,10 +1420,10 @@
       renderStagingQueueView(root, study);
     };
 
-    ['stgArtifactSelect', 'stgLevelSelect', 'stgSiteNumber', 'stgDocDate', 'stgExpDate'].forEach((id) => {
+    ['stgArtifactSelect', 'stgLevelSelect', 'stgSiteNumber', 'stgDocDate', 'stgExpDate', 'stgBlindingSelect'].forEach((id) => {
       document.getElementById(id)?.addEventListener('change', () => syncDraftFromInputs(id === 'stgArtifactSelect'));
     });
-    ['stgCanonicalName', 'stgDescription', 'stgCountry', 'stgPiName', 'stgPersonName', 'stgPersonRole', 'stgVersion', 'stgLanguage'].forEach((id) => {
+    ['stgCanonicalName', 'stgDescription', 'stgCountry', 'stgPiName', 'stgPersonName', 'stgPersonRole', 'stgVersion'].forEach((id) => {
       document.getElementById(id)?.addEventListener('change', () => syncDraftFromInputs(false));
     });
 
@@ -1412,6 +1533,7 @@
   }
 
   async function finalizeFilingToCabinet(study, stgItem, finalMeta, diffs, sig, reasonNote, skipSaveRender, pushToVeeva) {
+    if (!assertWritable()) return;
     study.stagingQueue = study.stagingQueue.filter((s) => s.id !== stgItem.id);
     const filedRecord = {
       id: 'tmf-doc-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 5),
@@ -1425,6 +1547,10 @@
       artifactName: finalMeta.artifactName,
       shortCode: finalMeta.shortCode,
       level: finalMeta.level,
+      lifecycleStatus: 'Effective',
+      blindingAccess: finalMeta.blindingAccess || stgItem.proposed.blindingAccess || 'blinded',
+      binaryStored: Boolean(stgItem.binaryStored),
+      mimeType: stgItem.mimeType || 'application/pdf',
       description: finalMeta.description,
       studyCode: study.code,
       country: finalMeta.country || '',
@@ -1455,6 +1581,24 @@
       },
     };
     study.filedDocuments.unshift(filedRecord);
+
+    // Automatic Version Lineage & Supersession (e.g., v2.0 transitions v1.0 -> Superseded!)
+    let supersededList = [];
+    if (window.TMF_VAULT_ENGINE) {
+      supersededList = window.TMF_VAULT_ENGINE.applyVersionSupersession(study, filedRecord);
+      if (supersededList.length > 0) {
+        appendAuditEvent(study, {
+          actorName: sig.printedName,
+          actorEmail: sig.email,
+          actorRole: sig.role,
+          action: 'VERSION_SUPERSEDED',
+          targetName: filedRecord.canonicalFileName,
+          artifactNumber: filedRecord.artifactNumber,
+          summary: `Filing v${filedRecord.version} automatically transitioned prior effective version(s) [${supersededList.join(', ')}] to SUPERSEDED with permanent lineage links.`,
+          sha256: filedRecord.sha256,
+        });
+      }
+    }
 
     appendAuditEvent(study, {
       actorName: sig.printedName,
@@ -1555,9 +1699,9 @@
         ` : ''}
 
         ${allowVeevaPush && vCfg ? `
-          <label style="display:flex;align-items:center;gap:9px;background:#f0fdfa;border:1px solid #99f6e4;border-radius:9px;padding:10px 12px;margin-bottom:12px;cursor:pointer;font-size:12.3px;color:#0f766e">
-            <input type="checkbox" id="p11PushVeevaCb" ${vCfg.autoPushOnPart11Sign !== false ? 'checked' : ''} />
-            <span><strong>🔌 Also file directly into Veeva Vault eTMF</strong> (<code>${esc(vCfg.vaultDns)}</code> · <code>/api/${esc(vCfg.apiVersion || 'v25.1')}/objects/documents</code> · Lifecycle: <strong>${esc(vCfg.targetLifecycleState || 'Approved')}</strong>)</span>
+          <label style="display:flex;align-items:center;gap:9px;background:#f8fafc;border:1px solid var(--border);border-radius:9px;padding:10px 12px;margin-bottom:12px;cursor:pointer;font-size:12px;color:#334155">
+            <input type="checkbox" id="p11PushVeevaCb" />
+            <span><strong>📤 Optional Partner Export:</strong> Also mirror a copy to external partner endpoint (<code>${esc(vCfg.vaultDns)}</code>) — <em>Podium TMF Authoritative Vault stores the primary WORM PDF record regardless</em></span>
           </label>
         ` : ''}
 
@@ -1872,7 +2016,26 @@
 
   function renderCabinetView(root, study) {
     const toc = study.tocArtifacts || window.TMF_REF_MODEL.DEFAULT_DIA_ARTIFACTS;
-    const filed = study.filedDocuments || [];
+    const allFiled = study.filedDocuments || [];
+    const pass = state.activeInspectorPass;
+    const unblindedAllowed = canViewUnblindedRecords();
+
+    // Apply Inspector Pass scope filter when active
+    const filed = allFiled.filter((d) => {
+      if (pass) {
+        if (Array.isArray(pass.allowedZones) && pass.allowedZones.length > 0 && !pass.allowedZones.includes('ALL') && !pass.allowedZones.includes(d.zoneId)) {
+          return false;
+        }
+        if (pass.allowedSites && pass.allowedSites !== 'ALL' && d.level === 'Site' && String(d.siteNumber) !== String(pass.allowedSites)) {
+          return false;
+        }
+      }
+      return true;
+    });
+
+    const effectiveDocs = filed.filter((d) => (d.lifecycleStatus || 'Effective') !== 'Superseded');
+    const supersededDocs = filed.filter((d) => d.lifecycleStatus === 'Superseded');
+    const unblindedCount = filed.filter((d) => d.blindingAccess === 'unblinded').length;
     const todayIso = new Date().toISOString().slice(0, 10);
     const soon90Iso = new Date(Date.now() + 90 * 86400 * 1000).toISOString().slice(0, 10);
 
@@ -1890,20 +2053,28 @@
     filed.forEach((d) => {
       if (zoneMap.has(d.zoneId)) zoneMap.get(d.zoneId).filedCount++;
     });
-    const zones = Array.from(zoneMap.values()).filter((z) => z.artifactCount > 0 || z.filedCount > 0);
+    const zones = Array.from(zoneMap.values()).filter((z) => {
+      if (pass && Array.isArray(pass.allowedZones) && !pass.allowedZones.includes('ALL') && !pass.allowedZones.includes(z.zoneId)) {
+        return false;
+      }
+      return z.artifactCount > 0 || z.filedCount > 0;
+    });
 
-    const coreArtifacts = toc.filter((a) => a.core);
-    const coveredCore = coreArtifacts.filter((a) => filed.some((d) => d.artifactNumber === a.artifactNumber)).length;
-    const expiringCount = filed.filter((d) => d.expirationDate && d.expirationDate <= soon90Iso).length;
+    const expiringCount = effectiveDocs.filter((d) => d.expirationDate && d.expirationDate <= soon90Iso).length;
 
     const q = state.cabinetSearch.trim().toLowerCase();
     const visibleDocs = filed.filter((d) => {
       if (state.cabinetZoneFilter !== 'ALL' && d.zoneId !== state.cabinetZoneFilter) return false;
       if (state.cabinetLevelFilter !== 'ALL' && d.level !== state.cabinetLevelFilter) return false;
       if (state.cabinetSiteFilter !== 'ALL' && String(d.siteNumber) !== state.cabinetSiteFilter) return false;
+      if (state.cabinetLifecycleFilter === 'EFFECTIVE' && (d.lifecycleStatus || 'Effective') === 'Superseded') return false;
+      if (state.cabinetLifecycleFilter === 'SUPERSEDED' && d.lifecycleStatus !== 'Superseded') return false;
       if (state.cabinetExpiryFilter === 'EXPIRING_90' && (!d.expirationDate || d.expirationDate > soon90Iso)) return false;
       if (q) {
-        const hay = `${d.canonicalFileName} ${d.originalFileName} ${d.artifactNumber} ${d.artifactName} ${d.description} ${d.personName} ${d.piName} ${d.siteNumber} ${d.country}`.toLowerCase();
+        const redactedForSearch = d.blindingAccess === 'unblinded' && !unblindedAllowed;
+        const hay = redactedForSearch
+          ? `unblinded restricted zone ${d.zoneId} ${d.artifactNumber}`.toLowerCase()
+          : `${d.canonicalFileName} ${d.originalFileName} ${d.artifactNumber} ${d.artifactName} ${d.description} ${d.personName} ${d.piName} ${d.siteNumber} ${d.country}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
@@ -1912,24 +2083,24 @@
     root.innerHTML = `
       <div class="kpi-row">
         <div class="kpi-card accent-indigo">
-          <div class="kpi-label">Official Filed eTMF Records</div>
-          <div class="kpi-val">${filed.length}</div>
-          <div class="kpi-sub">100% SHA-256 &amp; Part 11 signed</div>
+          <div class="kpi-label">Authoritative WORM Records</div>
+          <div class="kpi-val">${effectiveDocs.length} <span style="font-size:13px;font-weight:600;color:#64748b">Effective</span></div>
+          <div class="kpi-sub">${supersededDocs.length} historical superseded · 100% SHA-256 WORM</div>
         </div>
         <div class="kpi-card accent-teal">
-          <div class="kpi-label">Active TMF Index / TOC</div>
+          <div class="kpi-label">Active TMF Reference Model</div>
           <div class="kpi-val">${toc.length}</div>
           <div class="kpi-sub">${esc(study.tocName)}</div>
         </div>
-        <div class="kpi-card accent-emerald">
-          <div class="kpi-label">Core Artifact Types Covered</div>
-          <div class="kpi-val">${coveredCore} / ${coreArtifacts.length}</div>
-          <div class="kpi-sub">${coreArtifacts.length ? Math.round((coveredCore / coreArtifacts.length) * 100) : 100}% core artifact breadth</div>
+        <div class="kpi-card ${unblindedAllowed ? 'accent-emerald' : 'accent-rose'}">
+          <div class="kpi-label">Unblinded Security Firewall</div>
+          <div class="kpi-val">${unblindedCount} <span style="font-size:13px;font-weight:600">Restricted</span></div>
+          <div class="kpi-sub">${unblindedAllowed ? '🔓 Visible under Unblinded Clearance' : '🔒 Redacted for Blinded Team / Auditor'}</div>
         </div>
         <div class="kpi-card accent-amber">
           <div class="kpi-label">Expiring Within 90 Days</div>
           <div class="kpi-val">${expiringCount}</div>
-          <div class="kpi-sub">Credentials / approvals renewal radar</div>
+          <div class="kpi-sub">Effective credentials / approvals radar</div>
         </div>
       </div>
 
@@ -1938,15 +2109,15 @@
         <div class="card">
           <div class="card-header">
             <div>
-              <h2 class="card-title">🗂️ TMF Index / TOC</h2>
+              <h2 class="card-title">🏛️ Authoritative TMF TOC</h2>
               <p class="card-sub">${esc(study.tocName)}</p>
             </div>
-            <button type="button" id="btnOpenTocManager" class="btn btn-primary btn-sm">⚙️ Customize / Upload</button>
+            ${isInspectorReadOnly() ? '' : `<button type="button" id="btnOpenTocManager" class="btn btn-primary btn-sm">⚙️ Customize</button>`}
           </div>
           <div class="card-body">
             <div class="zone-tree">
               <button type="button" class="zone-node ${state.cabinetZoneFilter === 'ALL' ? 'active' : ''}" data-zone-pick="ALL">
-                <span>🌐 All TMF Zones (01–11)</span>
+                <span>🌐 All Authorized Zones</span>
                 <span class="badge badge-indigo">${filed.length}</span>
               </button>
               ${zones.map((z) => `
@@ -1963,14 +2134,22 @@
         <div class="card">
           <div class="card-header">
             <div>
-              <h2 class="card-title">Filed eTMF Repository (${visibleDocs.length} of ${filed.length} shown)</h2>
-              <p class="card-sub">Click any record to view its official Part 11 Signature Manifestation, SHA-256 hash, metadata &amp; audit log.</p>
+              <h2 class="card-title">Authoritative eTMF Vault of Record (${visibleDocs.length} of ${filed.length} shown)</h2>
+              <p class="card-sub">Click any record to open its embedded WORM PDF-1.4 viewer, verify bit-level SHA-256 integrity, inspect v1.0 → v2.0 lineage &amp; download its 21 CFR Part 11 Certificate.</p>
             </div>
-            <button type="button" id="btnExportCabinetCsv" class="btn btn-outline btn-sm">⬇ Export eTMF Index (.csv)</button>
+            <div style="display:flex;gap:8px;flex-wrap:wrap">
+              <button type="button" id="btnExportCabinetZip" class="btn btn-primary btn-sm">📦 Export 25-Yr Archive (.zip)</button>
+              <button type="button" id="btnExportCabinetCsv" class="btn btn-outline btn-sm">⬇ Index (.csv)</button>
+            </div>
           </div>
           <div class="card-body">
-            <div style="display:grid;grid-template-columns:2fr 1fr 1fr 1fr;gap:10px;margin-bottom:14px">
-              <input type="text" id="cabSearchInput" value="${esc(state.cabinetSearch)}" placeholder="Search filename, artifact #, PI/Sub-I name, site, description..." style="padding:8px 11px;border:1px solid #cbd5e1;border-radius:8px" />
+            <div style="display:grid;grid-template-columns:2fr 1fr 1fr 1fr 1fr;gap:8px;margin-bottom:14px">
+              <input type="text" id="cabSearchInput" value="${esc(state.cabinetSearch)}" placeholder="Search filename, artifact #, PI/Sub-I, site, description..." style="padding:8px 11px;border:1px solid #cbd5e1;border-radius:8px" />
+              <select id="cabLifecycleSelect" style="padding:8px;border:1px solid #cbd5e1;border-radius:8px">
+                <option value="ALL" ${state.cabinetLifecycleFilter === 'ALL' ? 'selected' : ''}>Versions: All</option>
+                <option value="EFFECTIVE" ${state.cabinetLifecycleFilter === 'EFFECTIVE' ? 'selected' : ''}>✓ Effective Only</option>
+                <option value="SUPERSEDED" ${state.cabinetLifecycleFilter === 'SUPERSEDED' ? 'selected' : ''}>🕓 Superseded History</option>
+              </select>
               <select id="cabLevelSelect" style="padding:8px;border:1px solid #cbd5e1;border-radius:8px">
                 <option value="ALL" ${state.cabinetLevelFilter === 'ALL' ? 'selected' : ''}>Level: All</option>
                 <option value="Trial" ${state.cabinetLevelFilter === 'Trial' ? 'selected' : ''}>Trial Level</option>
@@ -1992,45 +2171,72 @@
                 <thead>
                   <tr>
                     <th>Artifact #</th>
-                    <th>Canonical eTMF File Name &amp; Description</th>
+                    <th>Canonical WORM Record &amp; Version Lineage</th>
                     <th>Scope / Site</th>
-                    <th>Version &amp; Dates</th>
-                    <th>21 CFR Part 11 Seal</th>
+                    <th>Lifecycle &amp; Dates</th>
+                    <th>WORM Vault &amp; Part 11 Seal</th>
                   </tr>
                 </thead>
                 <tbody>
                   ${visibleDocs.length === 0 ? `
                     <tr><td colspan="5" style="text-align:center;padding:28px;color:#64748b">No filed eTMF documents match the current Zone/filter criteria.</td></tr>
                   ` : visibleDocs.map((d) => {
-                    const expSoon = d.expirationDate && d.expirationDate <= soon90Iso;
-                    const expired = d.expirationDate && d.expirationDate < todayIso;
+                    const isFirewalled = d.blindingAccess === 'unblinded' && !unblindedAllowed;
+                    if (isFirewalled) {
+                      return `
+                        <tr class="firewall-row" style="cursor:not-allowed" data-blocked-unblinded="${esc(d.id)}">
+                          <td>
+                            <span class="badge badge-rose badge-mono">${esc(d.artifactNumber)}</span>
+                            <div style="font-size:11px;color:#9f1239;margin-top:3px">Zone ${esc(d.zoneId)}</div>
+                          </td>
+                          <td colspan="3">
+                            <strong style="color:#9f1239">🔒 UNBLINDED SECURITY FIREWALL — Restricted Essential Record Redacted</strong>
+                            <div style="font-size:11.8px;color:#881337;margin-top:2px">File name, randomization/kit metadata, signer identity, and WORM PDF binary are cryptographically isolated from Blinded Clinical Roles &amp; Blinded Inspectors.</div>
+                          </td>
+                          <td>
+                            <span class="badge badge-rose">🔒 Unblinded Clearance Req.</span>
+                          </td>
+                        </tr>
+                      `;
+                    }
+
+                    const isSuperseded = d.lifecycleStatus === 'Superseded';
+                    const expSoon = !isSuperseded && d.expirationDate && d.expirationDate <= soon90Iso;
+                    const expired = !isSuperseded && d.expirationDate && d.expirationDate < todayIso;
                     return `
-                      <tr style="cursor:pointer" data-inspect-filed="${esc(d.id)}">
+                      <tr style="cursor:pointer;${isSuperseded ? 'opacity:0.78;background:#fafafa;' : ''}" data-inspect-filed="${esc(d.id)}">
                         <td>
                           <span class="badge badge-indigo badge-mono">${esc(d.artifactNumber)}</span>
                           <div style="font-size:11px;color:#64748b;margin-top:3px">Zone ${esc(d.zoneId)}</div>
                         </td>
                         <td>
-                          <strong style="font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12.2px;color:#0f766e">${esc(d.canonicalFileName)}</strong>
+                          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+                            <strong style="font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12.2px;color:${isSuperseded ? '#64748b;text-decoration:line-through' : '#0f766e'}">${esc(d.canonicalFileName)}</strong>
+                            ${d.blindingAccess === 'unblinded' ? `<span class="badge badge-rose">🔒 Unblinded</span>` : ''}
+                          </div>
                           <div style="font-size:12px;color:#334155;margin-top:2px">${esc(d.description)}</div>
                           ${d.personName ? `<div style="font-size:11.2px;color:#64748b;margin-top:2px">👤 ${esc(d.personName)}${d.personRole ? ` · ${esc(d.personRole)}` : ''}</div>` : ''}
+                          ${d.supersedesDocName ? `<div style="font-size:11px;color:#0369a1;margin-top:3px">🧬 Supersedes historical: <code>${esc(d.supersedesDocName)}</code></div>` : ''}
+                          ${isSuperseded && d.supersededByDocName ? `<div style="font-size:11px;color:#b45309;margin-top:3px">↳ Superseded by effective: <code>${esc(d.supersededByDocName)}</code></div>` : ''}
                         </td>
                         <td>
                           <span class="badge badge-slate">${esc(d.level)}</span>
                           ${d.siteNumber ? `<div style="font-size:11.8px;font-weight:700;margin-top:3px">Site ${esc(d.siteNumber)} (${esc(d.country)})</div>` : (d.country ? `<div style="font-size:11.8px;margin-top:3px">${esc(d.country)}</div>` : '')}
                         </td>
                         <td style="font-size:11.8px">
-                          <div><strong>v${esc(d.version || '1.0')}</strong> · ${esc(d.documentDate || '—')}</div>
+                          <div>
+                            <span class="badge ${isSuperseded ? 'badge-amber' : 'badge-emerald'}">${isSuperseded ? '🕓 Superseded' : '✓ Effective'}</span>
+                            <strong style="margin-left:4px">v${esc(d.version || '1.0')}</strong>
+                          </div>
+                          <div style="color:#475569;margin-top:3px">Doc: ${esc(d.documentDate || '—')}</div>
                           ${d.expirationDate
                             ? `<span class="badge ${expired ? 'badge-rose' : (expSoon ? 'badge-amber' : 'badge-emerald')}" style="margin-top:4px">Exp: ${esc(d.expirationDate)}</span>`
                             : ''}
                         </td>
                         <td>
-                          <span class="badge badge-emerald">🔏 Part 11 Signed</span>
-                          ${d.veevaVaultSync && d.veevaVaultSync.synced
-                            ? `<div style="margin-top:4px"><span class="badge badge-blue badge-mono" title="Synced to ${esc(d.veevaVaultSync.vaultDns)}">🔌 ${esc(d.veevaVaultSync.vaultDocumentNumber)}</span></div>`
-                            : `<div style="margin-top:4px"><span class="badge badge-slate">Veeva: Pending Sync</span></div>`}
-                          <div style="font-size:11px;color:#64748b;margin-top:3px">${esc((d.part11Signature && d.part11Signature.printedName) || d.filedBy)}</div>
+                          <span class="badge badge-emerald">🔏 Part 11 · WORM PDF</span>
+                          <div style="font-size:10.5px;font-family:monospace;color:#475569;margin-top:3px">SHA-256: ${esc(String(d.sha256 || '').slice(0, 12))}…</div>
+                          <div style="font-size:11px;color:#64748b;margin-top:2px">${esc((d.part11Signature && d.part11Signature.printedName) || d.filedBy)}</div>
                         </td>
                       </tr>
                     `;
@@ -2056,95 +2262,222 @@
       const inp = document.getElementById('cabSearchInput');
       if (inp) { inp.focus(); inp.setSelectionRange(inp.value.length, inp.value.length); }
     });
+    document.getElementById('cabLifecycleSelect')?.addEventListener('change', (e) => { state.cabinetLifecycleFilter = e.target.value; renderAll(); });
     document.getElementById('cabLevelSelect')?.addEventListener('change', (e) => { state.cabinetLevelFilter = e.target.value; renderAll(); });
     document.getElementById('cabSiteSelect')?.addEventListener('change', (e) => { state.cabinetSiteFilter = e.target.value; renderAll(); });
     document.getElementById('cabExpSelect')?.addEventListener('change', (e) => { state.cabinetExpiryFilter = e.target.value; renderAll(); });
 
+    root.querySelectorAll('[data-blocked-unblinded]').forEach((tr) => {
+      tr.addEventListener('click', () => {
+        showToast('🔒 Unblinded Security Firewall: Your current Blinded clearance is prohibited from opening Zone 06/11 unblinded randomization or IP kit records.', 'error');
+      });
+    });
+
     root.querySelectorAll('[data-inspect-filed]').forEach((tr) => {
       tr.addEventListener('click', () => {
-        const doc = filed.find((d) => d.id === tr.dataset.inspectFiled);
+        const doc = allFiled.find((d) => d.id === tr.dataset.inspectFiled);
         if (doc) openFiledRecordModal(study, doc);
       });
     });
 
     document.getElementById('btnOpenTocManager')?.addEventListener('click', () => openTocCustomizerModal(study));
     document.getElementById('btnExportCabinetCsv')?.addEventListener('click', () => exportFiledCabinetCsv(study));
+    document.getElementById('btnExportCabinetZip')?.addEventListener('click', () => exportFull25YearZipArchive(study));
   }
 
-  function openFiledRecordModal(study, doc) {
+  async function openFiledRecordModal(study, doc) {
+    if (doc.blindingAccess === 'unblinded' && !canViewUnblindedRecords()) {
+      showToast('🔒 Unblinded Firewall blocked access to this restricted record.', 'error');
+      return;
+    }
+
+    // Log Inspector BIMO Document View automatically when Inspector Pass is active!
+    if (state.activeInspectorPass) {
+      appendAuditEvent(study, {
+        actorName: state.activeInspectorPass.inspectorName,
+        actorEmail: state.activeInspectorPass.inspectorEmail || 'inspector@regulatory.gov',
+        actorRole: `${state.activeInspectorPass.agency} Regulatory Inspector`,
+        action: 'INSPECTOR_RECORD_VIEWED',
+        targetName: doc.canonicalFileName,
+        artifactNumber: doc.artifactNumber,
+        summary: `Regulatory Inspector viewed WORM PDF binary & Part 11 signature manifestation in Read-Only Inspector Room.`,
+        sha256: doc.sha256,
+      });
+      await persistActiveStudy();
+      renderSidebarAndHeader();
+    }
+
+    if (state.activePdfObjectUrl) {
+      try { URL.revokeObjectURL(state.activePdfObjectUrl); } catch (_e) {}
+      state.activePdfObjectUrl = null;
+    }
+
+    const binRes = await window.TMF_VAULT_ENGINE.fetchOrSynthesizeDocumentBytes(doc, study);
+    const pdfBlob = new Blob([binRes.bytes], { type: binRes.mimeType || 'application/pdf' });
+    state.activePdfObjectUrl = URL.createObjectURL(pdfBlob);
+
     const sig = doc.part11Signature || {};
+    const isSuperseded = doc.lifecycleStatus === 'Superseded';
+    const prevDoc = doc.supersedesDocId ? (study.filedDocuments || []).find((x) => x.id === doc.supersedesDocId) : null;
+    const nextDoc = doc.supersededByDocId ? (study.filedDocuments || []).find((x) => x.id === doc.supersededByDocId) : null;
+
     openModal(`
       <div class="modal-header">
-        <h3>🗂️ Official eTMF Record — ${esc(doc.artifactNumber)} ${esc(doc.artifactName)}</h3>
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+          <h3>🏛️ Authoritative eTMF Record — ${esc(doc.artifactNumber)} ${esc(doc.artifactName)}</h3>
+          <span class="badge ${isSuperseded ? 'badge-amber' : 'badge-emerald'}">${isSuperseded ? '🕓 SUPERSEDED HISTORICAL VERSION' : '✓ EFFECTIVE OFFICIAL RECORD'}</span>
+          ${doc.blindingAccess === 'unblinded' ? `<span class="badge badge-rose">🔒 UNBLINDED RESTRICTED</span>` : ''}
+        </div>
         <button type="button" class="btn btn-outline btn-sm" id="btnCloseFiledModal">✕</button>
       </div>
       <div class="modal-body">
-        <div class="part11-seal" style="margin-bottom:14px">
-          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:6px">
-            <strong style="color:#065f46;font-size:13px">🔏 21 CFR Part 11 Electronic Signature Manifestation (§11.50)</strong>
-            <span class="badge badge-emerald">ALCOA+ Verified (${doc.qcSummary ? `${doc.qcSummary.passed}/${doc.qcSummary.total}` : '13/13'})</span>
-          </div>
-          <div style="font-size:12px;line-height:1.6;color:#1e293b">
-            <strong>Printed Signer Name:</strong> ${esc(sig.printedName || doc.filedBy)} (${esc(sig.email || '')})<br/>
-            <strong>Signer Title / Role:</strong> ${esc(sig.role || 'TMF Approver')}<br/>
-            <strong>Signature Meaning:</strong> ${esc(sig.meaning || 'QC Verified & Approved for Official eTMF Filing')}<br/>
-            <strong>Executed Date &amp; Time (UTC):</strong> ${esc(sig.signedAtUtc || doc.filedAtUtc)}<br/>
-            <strong>SHA-256 Cryptographic Digest:</strong> <code style="font-size:11px">${esc(doc.sha256)}</code>
-          </div>
-        </div>
-
-        <div class="grid-2" style="font-size:12.5px;margin-bottom:12px">
-          <div><strong>Canonical eTMF File Name:</strong><br/><code>${esc(doc.canonicalFileName)}</code></div>
-          <div><strong>Original Ingested File Name:</strong><br/>${esc(doc.originalFileName)}</div>
-          <div><strong>TMF Location:</strong><br/>Zone ${esc(doc.zoneId)} (${esc(doc.zoneName)}) → ${esc(doc.sectionId)} → <strong>${esc(doc.artifactNumber)}</strong></div>
-          <div><strong>Scope / Site / PI:</strong><br/>${esc(doc.level)}${doc.siteNumber ? ` · Site ${esc(doc.siteNumber)} (${esc(doc.country)}) · ${esc(doc.piName)}` : (doc.country ? ` · ${esc(doc.country)}` : '')}</div>
-          <div><strong>Person / Role:</strong><br/>${esc(doc.personName || '—')} ${doc.personRole ? `(${esc(doc.personRole)})` : ''}</div>
-          <div><strong>Version / Dates:</strong><br/>v${esc(doc.version || '1.0')} · Doc Date: ${esc(doc.documentDate || '—')} · Exp: ${esc(doc.expirationDate || 'N/A')}</div>
-        </div>
-
-        <div style="margin-bottom:12px;font-size:12.5px">
-          <strong>Document Description:</strong> ${esc(doc.description)}
-        </div>
-
-        ${doc.veevaVaultSync && doc.veevaVaultSync.synced ? `
-          <div style="background:#eff6ff;border:1px solid #bfdbfe;border-radius:10px;padding:11px 14px;margin-bottom:12px;font-size:12px;color:#1e3a8a">
-            <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;margin-bottom:4px">
-              <strong>🔌 Filed in Veeva Vault eTMF (${esc(doc.veevaVaultSync.vaultDocumentNumber)})</strong>
-              <span class="badge badge-blue">${esc(doc.veevaVaultSync.vaultDns)} · ${esc(doc.veevaVaultSync.lifecycleState)}</span>
+        ${isSuperseded && nextDoc ? `
+          <div style="background:#fffbeb;border:1px solid #f59e0b;border-radius:10px;padding:10px 14px;margin-bottom:14px;display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
+            <div style="font-size:12.5px;color:#92400e">
+              <strong>🕓 Historical Superseded Version (v${esc(doc.version || '1.0')})</strong> — Preserved immutably per 21 CFR Part 11 / ICH E6(R3). Superseded on ${esc(String(doc.supersededAtUtc || '').slice(0, 10))} by <code>${esc(nextDoc.canonicalFileName)}</code>.
             </div>
-            <div>
-              <strong>Veeva Taxonomy:</strong> <code>${esc(doc.veevaVaultSync.mappedFields.type__v)}</code> &gt; <code>${esc(doc.veevaVaultSync.mappedFields.subtype__v)}</code> &gt; <code>${esc(doc.veevaVaultSync.mappedFields.classification__v)}</code><br/>
-              <strong>Idempotent External ID:</strong> <code>${esc(doc.veevaVaultSync.externalId)}</code> · <strong>Synced:</strong> ${esc(doc.veevaVaultSync.syncedAtUtc)}
-            </div>
-          </div>
-        ` : `
-          <div style="background:#f8fafc;border:1px solid var(--border);border-radius:10px;padding:10px 14px;margin-bottom:12px;display:flex;justify-content:space-between;align-items:center;gap:10px">
-            <span style="font-size:12px;color:#475569">🔌 Not yet pushed to Veeva Vault eTMF (<code>${esc(ensureStudyVeevaConfig(study).vaultDns)}</code>).</span>
-            <button type="button" id="btnModalPushVeevaNow" class="btn btn-primary btn-sm">🔌 Push to Veeva Vault Now</button>
-          </div>
-        `}
-
-        ${Array.isArray(doc.amendments) && doc.amendments.length > 0 ? `
-          <div style="background:#fffbeb;border:1px solid #fde68a;border-radius:9px;padding:10px 12px;margin-bottom:12px;font-size:12px">
-            <strong>✎ Human Metadata Amendments Prior to Filing${doc.amendmentReason ? ` (Reason: "${esc(doc.amendmentReason)}")` : ''}:</strong>
-            ${doc.amendments.map((a) => `<div>• <strong>${esc(a.field)}:</strong> "${esc(a.before)}" → <strong>"${esc(a.after)}"</strong></div>`).join('')}
+            <button type="button" class="btn btn-primary btn-sm" data-jump-lineage="${esc(nextDoc.id)}">Open Effective v${esc(nextDoc.version || '2.0')} →</button>
           </div>
         ` : ''}
 
-        <div style="font-weight:700;font-size:12px;margin-bottom:5px">Indexed Document Content Preview:</div>
-        <div class="doc-preview-box">${esc(doc.extractedText || '')}</div>
+        <div style="display:grid;grid-template-columns:1.15fr 1fr;gap:18px;align-items:start">
+          <!-- LEFT COLUMN: Embedded Official WORM PDF-1.4 Viewer & Cryptographic Actions -->
+          <div>
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px">
+              <strong style="font-size:12.5px;color:#0f172a">📄 Embedded WORM PDF-1.4 Document Viewer (${Math.max(1, Math.round(binRes.bytes.byteLength / 1024))} KB)</strong>
+              <div style="display:flex;gap:6px;flex-wrap:wrap">
+                <button type="button" id="btnDownloadSourcePdf" class="btn btn-primary btn-sm">⬇ Source PDF</button>
+                <button type="button" id="btnDownloadPart11Cert" class="btn btn-emerald btn-sm">📜 Part 11 Certificate (.pdf)</button>
+                <button type="button" id="btnVerifyWormHash" class="btn btn-outline btn-sm">🛡️ Verify WORM SHA-256</button>
+              </div>
+            </div>
+            <div id="wormVerifyBanner" class="hidden" style="margin-bottom:8px"></div>
+            <iframe class="pdf-viewer-frame" src="${esc(state.activePdfObjectUrl)}" title="Official WORM PDF-1.4 Document Preview"></iframe>
+          </div>
+
+          <!-- RIGHT COLUMN: Part 11 Manifestation, Version Lineage, Metadata & Optional Sync -->
+          <div>
+            <div class="part11-seal" style="margin-bottom:12px">
+              <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:6px">
+                <strong style="color:#065f46;font-size:13px">🔏 21 CFR Part 11 Electronic Signature (§11.50)</strong>
+                <span class="badge badge-emerald">ALCOA+ Passed (${doc.qcSummary ? `${doc.qcSummary.passed}/${doc.qcSummary.total}` : '13/13'})</span>
+              </div>
+              <div style="font-size:12px;line-height:1.6;color:#1e293b">
+                <strong>Printed Signer Name:</strong> ${esc(sig.printedName || doc.filedBy)} (${esc(sig.email || '')})<br/>
+                <strong>Signer Title / Role:</strong> ${esc(sig.role || 'TMF Approver')}<br/>
+                <strong>Signature Meaning:</strong> ${esc(sig.meaning || 'QC Verified & Approved for Official eTMF Filing')}<br/>
+                <strong>Executed Date &amp; Time (UTC):</strong> ${esc(sig.signedAtUtc || doc.filedAtUtc)}<br/>
+                <strong>Content-Addressed WORM SHA-256:</strong><br/>
+                <code style="font-size:10.8px;word-break:break-all">${esc(doc.sha256)}</code>
+              </div>
+            </div>
+
+            <!-- Version Lineage & Supersession Chain -->
+            <div style="background:#f8fafc;border:1px solid #cbd5e1;border-radius:10px;padding:10px 12px;margin-bottom:12px">
+              <div style="font-size:11.5px;font-weight:700;color:#334155;margin-bottom:6px">🧬 IMMUTABLE VERSION LINEAGE &amp; SUPERSESSION CHAIN</div>
+              <div class="lineage-chain">
+                ${prevDoc ? `
+                  <button type="button" class="btn btn-outline btn-sm" data-jump-lineage="${esc(prevDoc.id)}" title="Click to inspect prior version">
+                    🕓 v${esc(prevDoc.version || '1.0')} (Superseded)
+                  </button>
+                  <span style="color:#64748b;font-weight:700">→</span>
+                ` : ''}
+                <span class="badge ${isSuperseded ? 'badge-amber' : 'badge-emerald'}" style="padding:6px 10px;font-size:12px">
+                  ${isSuperseded ? '🕓' : '✓'} v${esc(doc.version || '1.0')} (Viewing · ${isSuperseded ? 'Superseded' : 'Effective'})
+                </span>
+                ${nextDoc ? `
+                  <span style="color:#64748b;font-weight:700">→</span>
+                  <button type="button" class="btn btn-primary btn-sm" data-jump-lineage="${esc(nextDoc.id)}" title="Click to inspect effective successor">
+                    ✓ v${esc(nextDoc.version || '2.0')} (Effective)
+                  </button>
+                ` : ''}
+              </div>
+            </div>
+
+            <div class="grid-2" style="font-size:12.2px;margin-bottom:12px">
+              <div><strong>Canonical eTMF File Name:</strong><br/><code style="word-break:break-all">${esc(doc.canonicalFileName)}</code></div>
+              <div><strong>Original Ingested File:</strong><br/><span style="word-break:break-all">${esc(doc.originalFileName)}</span></div>
+              <div><strong>DIA / Custom TOC Location:</strong><br/>Zone ${esc(doc.zoneId)} (${esc(doc.zoneName)}) → ${esc(doc.sectionId)} → <strong>${esc(doc.artifactNumber)}</strong></div>
+              <div><strong>Scope / Site / PI:</strong><br/>${esc(doc.level)}${doc.siteNumber ? ` · Site ${esc(doc.siteNumber)} (${esc(doc.country)}) · ${esc(doc.piName)}` : (doc.country ? ` · ${esc(doc.country)}` : '')}</div>
+              <div><strong>Person / Role:</strong><br/>${esc(doc.personName || '—')} ${doc.personRole ? `(${esc(doc.personRole)})` : ''}</div>
+              <div><strong>Dates &amp; Blinding:</strong><br/>Doc: ${esc(doc.documentDate || '—')} · Exp: ${esc(doc.expirationDate || 'N/A')} · ${doc.blindingAccess === 'unblinded' ? '🔒 Unblinded' : 'Blinded-Safe'}</div>
+            </div>
+
+            <div style="margin-bottom:12px;font-size:12.3px">
+              <strong>Document Description:</strong> ${esc(doc.description)}
+            </div>
+
+            ${Array.isArray(doc.amendments) && doc.amendments.length > 0 ? `
+              <div style="background:#fffbeb;border:1px solid #fde68a;border-radius:9px;padding:10px 12px;margin-bottom:12px;font-size:12px">
+                <strong>✎ Human Metadata Amendments Prior to Filing${doc.amendmentReason ? ` (Reason: "${esc(doc.amendmentReason)}")` : ''}:</strong>
+                ${doc.amendments.map((a) => `<div>• <strong>${esc(a.field)}:</strong> "${esc(a.before)}" → <strong>"${esc(a.after)}"</strong></div>`).join('')}
+              </div>
+            ` : ''}
+
+            <div style="font-weight:700;font-size:11.8px;margin-bottom:4px">Indexed Full-Text Search Excerpt:</div>
+            <div class="doc-preview-box" style="max-height:135px;margin-bottom:12px">${esc(doc.extractedText || '')}</div>
+
+            ${isInspectorReadOnly() ? '' : (doc.veevaVaultSync && doc.veevaVaultSync.synced ? `
+              <div style="background:#f8fafc;border:1px solid #cbd5e1;border-radius:10px;padding:9px 12px;font-size:11.5px;color:#334155">
+                <strong>📤 Optional Partner Mirror:</strong> Mirrored to external endpoint (<code>${esc(doc.veevaVaultSync.vaultDocumentNumber)}</code> · ${esc(doc.veevaVaultSync.vaultDns)})
+              </div>
+            ` : `
+              <div style="background:#f8fafc;border:1px solid var(--border);border-radius:10px;padding:9px 12px;display:flex;justify-content:space-between;align-items:center;gap:10px">
+                <span style="font-size:11.5px;color:#64748b">🏛️ Authoritative in Podium TMF Vault (optional external partner copy not pushed).</span>
+                <button type="button" id="btnModalPushVeevaNow" class="btn btn-outline btn-sm">📤 Optional Partner Push</button>
+              </div>
+            `)}
+          </div>
+        </div>
       </div>
       <div class="modal-footer">
-        <button type="button" class="btn btn-primary" id="btnDoneFiledModal">Done</button>
+        <button type="button" class="btn btn-primary" id="btnDoneFiledModal">Close Record Viewer</button>
       </div>
-    `);
+    `, { wide: true });
+
     document.getElementById('btnCloseFiledModal').onclick = closeModal;
     document.getElementById('btnDoneFiledModal').onclick = closeModal;
+
+    document.querySelectorAll('[data-jump-lineage]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const target = (study.filedDocuments || []).find((x) => x.id === btn.dataset.jumpLineage);
+        if (target) openFiledRecordModal(study, target);
+      });
+    });
+
+    document.getElementById('btnDownloadSourcePdf').onclick = () => {
+      const fn = (doc.canonicalFileName || `${doc.id}.pdf`).replace(/\.[^.]+$/, '') + '.pdf';
+      downloadBinaryBlob(fn, binRes.bytes, binRes.mimeType || 'application/pdf');
+      showToast(`⬇ Downloaded official WORM PDF: ${fn}`);
+    };
+
+    document.getElementById('btnDownloadPart11Cert').onclick = () => {
+      const certBytes = window.TMF_VAULT_ENGINE.generatePart11CertificatePdfBytes(doc, study);
+      const certName = (doc.canonicalFileName || `${doc.id}.pdf`).replace(/\.[^.]+$/, '') + '_21CFR_Part11_Certificate.pdf';
+      downloadBinaryBlob(certName, certBytes, 'application/pdf');
+      showToast(`📜 Downloaded 21 CFR Part 11 Filing Certificate: ${certName}`);
+    };
+
+    document.getElementById('btnVerifyWormHash').onclick = async () => {
+      const banner = document.getElementById('wormVerifyBanner');
+      banner.classList.remove('hidden');
+      const verifyRes = await window.TMF_VAULT_ENGINE.fetchOrSynthesizeDocumentBytes(doc, study);
+      const ok = verifyRes.integrityVerified;
+      banner.innerHTML = `
+        <div style="background:${ok ? '#ecfdf5' : '#fef2f2'};border:1px solid ${ok ? '#10b981' : '#ef4444'};border-radius:8px;padding:9px 12px;font-size:11.8px;color:${ok ? '#065f46' : '#991b1b'}">
+          <strong>${ok ? '✅ BIT-LEVEL WORM INTEGRITY VERIFIED (0 TAMPERING DETECTED)' : '🛑 HASH MISMATCH ALERT'}</strong><br/>
+          Storage Tier: <code>${esc(verifyRes.source)}</code> (${verifyRes.bytes.byteLength} bytes)<br/>
+          Recomputed SHA-256: <code>${esc(verifyRes.recomputedSha256)}</code>
+        </div>
+      `;
+    };
+
     const pushBtn = document.getElementById('btnModalPushVeevaNow');
     if (pushBtn) {
       pushBtn.onclick = async () => {
+        if (!assertWritable()) return;
         pushBtn.disabled = true;
-        pushBtn.textContent = 'Pushing to Veeva...';
+        pushBtn.textContent = 'Pushing...';
         try {
           const vCfg = ensureStudyVeevaConfig(study);
           const vRes = await window.TMF_API.pushDocumentsToVeeva(study.code, [doc], vCfg, 'ui');
@@ -2154,26 +2487,750 @@
               action: 'VEEVA_VAULT_FILED',
               targetName: doc.canonicalFileName,
               artifactNumber: doc.artifactNumber,
-              summary: `Pushed approved record to Veeva Vault (${doc.veevaVaultSync.vaultDns} · ${doc.veevaVaultSync.vaultDocumentNumber}).`,
+              summary: `Mirrored approved record to optional external partner vault (${doc.veevaVaultSync.vaultDns} · ${doc.veevaVaultSync.vaultDocumentNumber}).`,
               sha256: doc.sha256,
-              signatureMeaning: 'Synchronized Approved Record to Veeva Vault eTMF',
+              signatureMeaning: 'Optional External Partner Vault Mirror',
             });
             await persistActiveStudy();
             renderSidebarAndHeader();
             openFiledRecordModal(study, doc);
-            showToast(`🔌 Filed to Veeva Vault as ${doc.veevaVaultSync.vaultDocumentNumber}!`);
+            showToast(`📤 Mirrored external copy as ${doc.veevaVaultSync.vaultDocumentNumber}`);
           }
         } catch (err) {
-          showToast(err.message || 'Veeva push failed.', 'error');
+          showToast(err.message || 'External mirror push failed.', 'error');
           pushBtn.disabled = false;
-          pushBtn.textContent = '🔌 Push to Veeva Vault Now';
+          pushBtn.textContent = '📤 Optional Partner Push';
         }
       };
     }
   }
 
   // ==========================================================================
-  // VIEW 5B: VEEVA VAULT eTMF CONNECTOR & REMOTE MCP SERVER (/mcp)
+  // VIEW 5A-2: DYNAMIC EXPECTED DOCUMENT LIST (EDL) & LIVE TMF HEALTH
+  // ==========================================================================
+
+  function renderEdlHealthView(root, study) {
+    const edl = window.TMF_VAULT_ENGINE.computeStudyEdlAndHealth(study);
+
+    const visibleRows = edl.placeholders.filter((ph) => {
+      if (state.edlStatusFilter !== 'ALL' && ph.status !== state.edlStatusFilter) return false;
+      if (state.edlLevelFilter !== 'ALL' && ph.level !== state.edlLevelFilter) return false;
+      if (state.edlSiteFilter !== 'ALL' && ph.siteNumber !== state.edlSiteFilter) return false;
+      return true;
+    });
+
+    const statusMeta = {
+      fulfilled: { badge: 'badge-emerald', label: '✓ Fulfilled (Filed)' },
+      expiring: { badge: 'badge-amber', label: '⚠️ Filed (Expiring ≤60d)' },
+      in_staging: { badge: 'badge-blue', label: '✅ Staged (Awaiting Sign)' },
+      in_holding: { badge: 'badge-rose', label: '🛑 In Holding Pen (QC Exception)' },
+      missing: { badge: 'badge-slate', label: '⭕ Missing Placeholder' },
+    };
+
+    root.innerHTML = `
+      <div class="kpi-row">
+        <div class="kpi-card accent-emerald">
+          <div class="kpi-label">EDL Inspection Completeness</div>
+          <div class="kpi-val">${edl.completenessPct}%</div>
+          <div class="kpi-sub">${edl.fulfilledCount} of ${edl.totalExpected} expected essential placeholders filed</div>
+        </div>
+        <div class="kpi-card accent-indigo">
+          <div class="kpi-label">Contemporaneous Timeliness</div>
+          <div class="kpi-val">${edl.avgTimelinessDays}d <span style="font-size:13px;font-weight:600">avg</span></div>
+          <div class="kpi-sub">${edl.within30dPct}% filed within ≤30 days of document date</div>
+        </div>
+        <div class="kpi-card accent-teal">
+          <div class="kpi-label">First-Time ALCOA+ Pass Rate</div>
+          <div class="kpi-val">${edl.qcPassRatePct}%</div>
+          <div class="kpi-sub">Clean first-time submissions passing ALCOA+ gate</div>
+        </div>
+        <div class="kpi-card accent-rose">
+          <div class="kpi-label">Open Actionable Placeholders</div>
+          <div class="kpi-val">${edl.missingCount} <span style="font-size:13px;font-weight:600">Missing</span></div>
+          <div class="kpi-sub">${edl.inStagingCount} Ready to Sign · ${edl.inHoldingCount} Holding Pen · ${edl.expiringCount} Expiring</div>
+        </div>
+      </div>
+
+      <!-- Per-Site Greenlight & EDL Readiness Cards -->
+      <div class="card" style="margin-bottom:16px">
+        <div class="card-header">
+          <div>
+            <h2 class="card-title">🏥 Site-by-Site Essential Records Readiness &amp; Dynamic EDL Generator</h2>
+            <p class="card-sub">Adding a new investigator site automatically spawns every site-level essential document placeholder from your active TMF TOC.</p>
+          </div>
+          ${isInspectorReadOnly() ? '' : `<button type="button" id="btnAddTrialSiteEdl" class="btn btn-primary btn-sm">+ Add Trial Site (Auto-Spawn Site EDL)</button>`}
+        </div>
+        <div class="card-body">
+          <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(250px,1fr));gap:12px">
+            ${edl.bySite.map((s) => `
+              <div style="border:1px solid ${state.edlSiteFilter === String(s.siteNumber) ? '#0f766e' : '#e2e8f0'};border-radius:11px;padding:12px 14px;background:${state.edlSiteFilter === String(s.siteNumber) ? '#f0fdfa' : '#fff'};cursor:pointer" data-filter-edl-site="${esc(s.siteNumber)}">
+                <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px">
+                  <strong>Site ${esc(s.siteNumber)} (${esc(s.country)})</strong>
+                  <span class="badge ${s.pct >= 80 ? 'badge-emerald' : s.pct >= 50 ? 'badge-amber' : 'badge-rose'}">${s.pct}% Ready</span>
+                </div>
+                <div style="font-size:12px;color:#334155">${esc(s.institution)}</div>
+                <div style="font-size:11.5px;color:#64748b;margin-bottom:6px">PI: ${esc(s.piName)}</div>
+                <div class="progress-track">
+                  <div class="progress-fill ${s.pct >= 80 ? '' : s.pct >= 50 ? 'amber' : 'rose'}" style="width:${s.pct}%"></div>
+                </div>
+                <div style="display:flex;justify-content:space-between;font-size:11.2px;color:#475569;margin-top:6px">
+                  <span>✓ ${s.fulfilled}/${s.total} Filed</span>
+                  <span>⭕ ${s.missingCount} Missing · 🛑 ${s.holdingCount} Held</span>
+                </div>
+              </div>
+            `).join('')}
+          </div>
+        </div>
+      </div>
+
+      <!-- Expected Document List Placeholder Matrix -->
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <h2 class="card-title">📊 Dynamic Expected Document List — EDL (${visibleRows.length} of ${edl.totalExpected} placeholders shown)</h2>
+            <p class="card-sub">Upload directly into any missing placeholder or click fulfilled/staged/quarantined rows to jump directly to the underlying record.</p>
+          </div>
+          ${state.edlSiteFilter !== 'ALL' || state.edlStatusFilter !== 'ALL' || state.edlLevelFilter !== 'ALL'
+            ? `<button type="button" id="btnClearEdlFilters" class="btn btn-outline btn-sm">Clear Filters</button>`
+            : ''}
+        </div>
+        <div class="card-body">
+          <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:10px;margin-bottom:14px">
+            <select id="edlStatusSelect" style="padding:8px 10px;border:1px solid #cbd5e1;border-radius:8px">
+              <option value="ALL" ${state.edlStatusFilter === 'ALL' ? 'selected' : ''}>Placeholder Status: All (${edl.totalExpected})</option>
+              <option value="missing" ${state.edlStatusFilter === 'missing' ? 'selected' : ''}>⭕ Missing Placeholders (${edl.missingCount})</option>
+              <option value="in_holding" ${state.edlStatusFilter === 'in_holding' ? 'selected' : ''}>🛑 Quarantined in Holding Pen (${edl.inHoldingCount})</option>
+              <option value="in_staging" ${state.edlStatusFilter === 'in_staging' ? 'selected' : ''}>✅ Staged in Ready Queue (${edl.inStagingCount})</option>
+              <option value="expiring" ${state.edlStatusFilter === 'expiring' ? 'selected' : ''}>⚠️ Filed — Expiring ≤60d (${edl.expiringCount})</option>
+              <option value="fulfilled" ${state.edlStatusFilter === 'fulfilled' ? 'selected' : ''}>✓ Fulfilled &amp; Effective (${edl.fulfilledCount - edl.expiringCount})</option>
+            </select>
+            <select id="edlLevelSelect" style="padding:8px 10px;border:1px solid #cbd5e1;border-radius:8px">
+              <option value="ALL" ${state.edlLevelFilter === 'ALL' ? 'selected' : ''}>Scope Level: All (Trial / Country / Site)</option>
+              <option value="Trial" ${state.edlLevelFilter === 'Trial' ? 'selected' : ''}>Trial Central Level</option>
+              <option value="Country" ${state.edlLevelFilter === 'Country' ? 'selected' : ''}>Country Regulatory Level</option>
+              <option value="Site" ${state.edlLevelFilter === 'Site' ? 'selected' : ''}>Investigator Site Level</option>
+            </select>
+            <select id="edlSiteSelect" style="padding:8px 10px;border:1px solid #cbd5e1;border-radius:8px">
+              <option value="ALL" ${state.edlSiteFilter === 'ALL' ? 'selected' : ''}>Site Filter: All Sites</option>
+              ${(study.sites || []).map((s) => `<option value="${esc(s.siteNumber)}" ${state.edlSiteFilter === String(s.siteNumber) ? 'selected' : ''}>Site ${esc(s.siteNumber)} — ${esc(s.institution)}</option>`).join('')}
+            </select>
+          </div>
+
+          <input type="file" id="edlScopedFileInput" accept=".pdf,.docx,.doc,.txt,.png,.jpg" class="hidden" />
+
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Artifact #</th>
+                  <th>Expected Essential Record (DIA / Custom TOC)</th>
+                  <th>Scope / Country / Site</th>
+                  <th>EDL Status</th>
+                  <th>Fulfillment / Action</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${visibleRows.map((ph) => {
+                  const sm = statusMeta[ph.status] || statusMeta.missing;
+                  return `
+                    <tr>
+                      <td>
+                        <span class="badge badge-indigo badge-mono">${esc(ph.artifactNumber)}</span>
+                        <div style="font-size:11px;color:#64748b;margin-top:2px">Zone ${esc(ph.zoneId)}</div>
+                      </td>
+                      <td>
+                        <strong>${esc(ph.artifactName)}</strong>
+                        <div style="font-size:11.5px;color:#64748b">${esc(ph.zoneName)} · Short Code: <code>${esc(ph.shortCode)}</code></div>
+                      </td>
+                      <td>
+                        <span class="badge badge-slate">${esc(ph.level)}</span>
+                        <div style="font-size:12px;font-weight:600;margin-top:3px">${esc(ph.scopeLabel)}</div>
+                        ${ph.piName ? `<div style="font-size:11px;color:#64748b">PI: ${esc(ph.piName)}</div>` : ''}
+                      </td>
+                      <td><span class="badge ${sm.badge}">${sm.label}</span></td>
+                      <td>
+                        ${(ph.status === 'fulfilled' || ph.status === 'expiring') && ph.filedDocs[0] ? `
+                          <button type="button" class="btn btn-outline btn-sm" data-edl-open-filed="${esc(ph.filedDocs[0].id)}">🏛️ View WORM PDF (${ph.filedDocs.length})</button>
+                        ` : ph.status === 'in_staging' && ph.stagedDocs[0] ? `
+                          <button type="button" class="btn btn-emerald btn-sm" data-edl-open-staging="${esc(ph.stagedDocs[0].id)}">✅ Review &amp; Part 11 Sign</button>
+                        ` : ph.status === 'in_holding' && ph.heldDocs[0] ? `
+                          <button type="button" class="btn btn-rose-soft btn-sm" data-edl-open-holding="${esc(ph.heldDocs[0].id)}">🛑 Remediate in Holding Pen</button>
+                        ` : isInspectorReadOnly() ? `
+                          <span style="font-size:11.5px;color:#94a3b8">Pending Sponsor Filing</span>
+                        ` : `
+                          <div style="display:flex;gap:6px;flex-wrap:wrap">
+                            <button type="button" class="btn btn-primary btn-sm" data-edl-upload="${esc(ph.edlId)}">📤 Upload File</button>
+                            <button type="button" class="btn btn-outline btn-sm" data-edl-autofill="${esc(ph.edlId)}" title="Ingest a clean QC-ready essential record for this placeholder">⚡ Demo Fill</button>
+                          </div>
+                        `}
+                      </td>
+                    </tr>
+                  `;
+                }).join('')}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    `;
+
+    document.getElementById('edlStatusSelect')?.addEventListener('change', (e) => { state.edlStatusFilter = e.target.value; renderAll(); });
+    document.getElementById('edlLevelSelect')?.addEventListener('change', (e) => { state.edlLevelFilter = e.target.value; renderAll(); });
+    document.getElementById('edlSiteSelect')?.addEventListener('change', (e) => { state.edlSiteFilter = e.target.value; renderAll(); });
+    document.getElementById('btnClearEdlFilters')?.addEventListener('click', () => {
+      state.edlStatusFilter = 'ALL';
+      state.edlLevelFilter = 'ALL';
+      state.edlSiteFilter = 'ALL';
+      renderAll();
+    });
+
+    root.querySelectorAll('[data-filter-edl-site]').forEach((card) => {
+      card.addEventListener('click', () => {
+        const sn = card.dataset.filterEdlSite;
+        state.edlSiteFilter = state.edlSiteFilter === sn ? 'ALL' : sn;
+        renderAll();
+      });
+    });
+
+    document.getElementById('btnAddTrialSiteEdl')?.addEventListener('click', () => openAddTrialSiteModal(study));
+
+    root.querySelectorAll('[data-edl-open-filed]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const doc = (study.filedDocuments || []).find((d) => d.id === btn.dataset.edlOpenFiled);
+        if (doc) openFiledRecordModal(study, doc);
+      });
+    });
+    root.querySelectorAll('[data-edl-open-staging]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.selectedStagingId = btn.dataset.edlOpenStaging;
+        state.stagingDraft = null;
+        state.currentView = 'staging';
+        renderAll();
+      });
+    });
+    root.querySelectorAll('[data-edl-open-holding]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.selectedHoldingId = btn.dataset.edlOpenHolding;
+        state.currentView = 'holding';
+        renderAll();
+      });
+    });
+
+    let pendingPlaceholder = null;
+    const scopedInput = document.getElementById('edlScopedFileInput');
+    if (scopedInput) {
+      scopedInput.addEventListener('change', async (e) => {
+        if (e.target.files && e.target.files.length > 0 && pendingPlaceholder) {
+          const ph = pendingPlaceholder;
+          const canonical = window.TMF_REF_MODEL.buildCanonicalFileName({
+            studyCode: study.code,
+            country: ph.country,
+            siteNumber: ph.siteNumber,
+            shortCode: ph.shortCode,
+            personName: ph.piName,
+            version: '1.0',
+            documentDate: new Date().toISOString().slice(0, 10),
+            ext: 'pdf',
+          });
+          await handleFileListUpload(e.target.files, {
+            artifactNumber: ph.artifactNumber,
+            artifactName: ph.artifactName,
+            zoneId: ph.zoneId,
+            zoneName: ph.zoneName,
+            shortCode: ph.shortCode,
+            level: ph.level,
+            country: ph.country,
+            siteNumber: ph.siteNumber,
+            piName: ph.piName,
+            canonicalFileName: canonical,
+          });
+          e.target.value = '';
+        }
+      });
+    }
+
+    root.querySelectorAll('[data-edl-upload]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        pendingPlaceholder = edl.placeholders.find((x) => x.edlId === btn.dataset.edlUpload);
+        if (pendingPlaceholder && scopedInput) scopedInput.click();
+      });
+    });
+
+    root.querySelectorAll('[data-edl-autofill]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const ph = edl.placeholders.find((x) => x.edlId === btn.dataset.edlAutofill);
+        if (!ph) return;
+        const docDate = new Date().toISOString().slice(0, 10);
+        const canonical = window.TMF_REF_MODEL.buildCanonicalFileName({
+          studyCode: study.code,
+          country: ph.country,
+          siteNumber: ph.siteNumber,
+          shortCode: ph.shortCode,
+          personName: ph.piName,
+          version: '1.0',
+          documentDate: docDate,
+          ext: 'pdf',
+        });
+        const sampleBody = [
+          `${ph.artifactName.toUpperCase()} — OFFICIAL EXECUTED RECORD`,
+          `Protocol Number: ${study.code} (${study.shortTitle || study.title}) · Sponsor: ${study.sponsor}`,
+          ph.siteNumber ? `Site ${ph.siteNumber} (${ph.country}) · Principal Investigator: ${ph.piName}` : (ph.country ? `Country: ${ph.country}` : 'Scope: Trial Central'),
+          `DIA Artifact: ${ph.artifactNumber} (${ph.zoneName}) · Version: 1.0 · Effective Date: ${docDate}`,
+          'Page 1 of 4 ... Page 4 of 4',
+          `Executed & Signed: /s/ ${ph.piName || 'Authorized Regulatory Signatory'} (${docDate}).`,
+        ].join('\n');
+        await ingestDocumentPayload(canonical, sampleBody, 168, 'EDL Placeholder Fulfillment', {
+          presetOverrides: {
+            artifactNumber: ph.artifactNumber,
+            artifactName: ph.artifactName,
+            zoneId: ph.zoneId,
+            zoneName: ph.zoneName,
+            shortCode: ph.shortCode,
+            level: ph.level,
+            country: ph.country,
+            siteNumber: ph.siteNumber,
+            piName: ph.piName,
+            version: '1.0',
+            documentDate: docDate,
+            canonicalFileName: canonical,
+            description: `${ph.artifactName} (${ph.scopeLabel})`,
+          },
+        });
+      });
+    });
+  }
+
+  function openAddTrialSiteModal(study) {
+    if (!assertWritable()) return;
+    openModal(`
+      <div class="modal-header">
+        <h3>🏥 + Add Investigator Site &amp; Auto-Generate Site EDL Placeholders</h3>
+        <button type="button" class="btn btn-outline btn-sm" id="btnCloseAddSite">✕</button>
+      </div>
+      <div class="modal-body">
+        <p style="font-size:12.5px;color:#475569;margin-top:0">Adding a site automatically instantiates every required Site-level essential record placeholder (1572, PI CV, Medical License, DOA Log, IRB Approval, CTA, SIV Report, etc.) in your Expected Document List.</p>
+        <div class="grid-2">
+          <label class="field"><span>Site Number *</span><input type="text" id="newSiteNum" placeholder="e.g., 305" /></label>
+          <label class="field"><span>Country *</span><input type="text" id="newSiteCountry" placeholder="e.g., United Kingdom" value="USA" /></label>
+        </div>
+        <label class="field"><span>Institution / Research Center *</span><input type="text" id="newSiteInst" placeholder="e.g., Royal Marsden Thoracic Oncology Centre" /></label>
+        <label class="field"><span>Principal Investigator (Full Name &amp; Credentials) *</span><input type="text" id="newSitePi" placeholder="e.g., Dr. Alistair Finch, MD, FRCP" /></label>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-outline" id="btnCancelAddSite">Cancel</button>
+        <button type="button" class="btn btn-primary" id="btnConfirmAddSite">Create Site &amp; Spawn Site EDL</button>
+      </div>
+    `);
+    document.getElementById('btnCloseAddSite').onclick = closeModal;
+    document.getElementById('btnCancelAddSite').onclick = closeModal;
+    document.getElementById('btnConfirmAddSite').onclick = async () => {
+      const siteNumber = document.getElementById('newSiteNum').value.trim();
+      const country = document.getElementById('newSiteCountry').value.trim() || 'USA';
+      const institution = document.getElementById('newSiteInst').value.trim();
+      const piName = document.getElementById('newSitePi').value.trim();
+      if (!siteNumber || !institution || !piName) {
+        showToast('Enter Site Number, Institution, and Principal Investigator.', 'error');
+        return;
+      }
+      if ((study.sites || []).some((s) => String(s.siteNumber) === siteNumber)) {
+        showToast(`Site ${siteNumber} already exists in ${study.code}.`, 'error');
+        return;
+      }
+      study.sites = study.sites || [];
+      study.sites.push({ siteNumber, institution, country, piName });
+      study.countries = Array.from(new Set([...(study.countries || []), country]));
+      const siteCoreCount = (study.tocArtifacts || []).filter((a) => a.core && a.level === 'Site').length;
+      appendAuditEvent(study, {
+        action: 'SITE_EDL_GENERATED',
+        targetName: `Site ${siteNumber} — ${institution} (${piName})`,
+        summary: `Activated Site ${siteNumber} (${country}) and auto-generated ${siteCoreCount} expected Site-level EDL placeholders.`,
+      });
+      await persistActiveStudy();
+      closeModal();
+      state.edlSiteFilter = siteNumber;
+      renderAll();
+      showToast(`🏥 Added Site ${siteNumber} and auto-spawned ${siteCoreCount} Site EDL placeholders!`);
+    };
+  }
+
+  // ==========================================================================
+  // VIEW 5A-3: REGULATORY INSPECTOR ROOM, UNBLINDED FIREWALL & FDA CSA SUITE
+  // ==========================================================================
+
+  function renderInspectorAndCsaView(root, study) {
+    const passes = study.inspectorPasses || [];
+    const allFiled = study.filedDocuments || [];
+    const unblindedDocs = allFiled.filter((d) => d.blindingAccess === 'unblinded');
+    const blindedDocs = allFiled.filter((d) => d.blindingAccess !== 'unblinded');
+    const unbActive = canViewUnblindedRecords();
+    const csa = state.csaReport;
+
+    root.innerHTML = `
+      <div class="kpi-row">
+        <div class="kpi-card ${unbActive ? 'accent-emerald' : 'accent-rose'}">
+          <div class="kpi-label">Active Blinding Clearance</div>
+          <div class="kpi-val" style="font-size:19px">${unbActive ? '🔓 Unblinded' : '🔒 Blinded Team'}</div>
+          <div class="kpi-sub">${unblindedDocs.length} Unblinded-Restricted · ${blindedDocs.length} Blinded-Safe</div>
+        </div>
+        <div class="kpi-card accent-amber">
+          <div class="kpi-label">Scoped BIMO Inspector Passes</div>
+          <div class="kpi-val">${passes.length}</div>
+          <div class="kpi-sub">${state.activeInspectorPass ? `Active: ${esc(state.activeInspectorPass.agency)}` : 'Time-boxed Read-Only FDA / EMA access'}</div>
+        </div>
+        <div class="kpi-card accent-indigo">
+          <div class="kpi-label">Inspector View Audit Events</div>
+          <div class="kpi-val">${(study.auditTrail || []).filter((a) => a.action === 'INSPECTOR_RECORD_VIEWED').length}</div>
+          <div class="kpi-sub">Every auditor PDF inspection logged</div>
+        </div>
+        <div class="kpi-card accent-teal">
+          <div class="kpi-label">FDA CSA (IQ / OQ / PQ) Status</div>
+          <div class="kpi-val">${csa ? `${csa.passedCount}/${csa.totalCount} PASS` : '10 Scripts'}</div>
+          <div class="kpi-sub">${csa ? `Verified ${esc(csa.executedAtUtc.slice(11, 19))}Z` : 'Click below to execute live validation'}</div>
+        </div>
+      </div>
+
+      <div class="grid-2" style="margin-bottom:16px">
+        <!-- Card 1: Unblinded Security Firewall Control -->
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2 class="card-title">🔒 Unblinded Security Firewall (ICH E6(R3) Blinding Isolation)</h2>
+              <p class="card-sub">Cryptographically isolates Zone 06 IP Dispensing Logs and Zone 11 IRT Randomization Seeds from Blinded Study Monitors, CRAs, and Blinded Inspectors.</p>
+            </div>
+            <span class="badge ${unbActive ? 'badge-emerald' : 'badge-rose'}">${unbActive ? '🔓 Unblinded Clearance' : '🔒 Blinded Firewall Enforced'}</span>
+          </div>
+          <div class="card-body">
+            <div style="background:#f8fafc;border:1px solid #cbd5e1;border-radius:10px;padding:12px;font-size:12.5px;margin-bottom:12px">
+              <div><strong>Blinded-Safe Essential Records:</strong> ${blindedDocs.length} filed documents</div>
+              <div style="margin-top:4px"><strong>🔒 Unblinded-Restricted Records (Zone 06 / Zone 11):</strong> ${unblindedDocs.length} filed documents (redacted &amp; locked whenever Blinded clearance is active; automatically omitted from Blinded 25-Year ZIP Archives!)</div>
+            </div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap">
+              <button type="button" id="btnSetBlindMode" class="btn ${!unbActive ? 'btn-primary' : 'btn-outline'} btn-sm">🔒 Simulate Blinded Clinical Team (Enforce Redaction)</button>
+              <button type="button" id="btnSetUnblindMode" class="btn ${unbActive ? 'btn-primary' : 'btn-outline'} btn-sm">🔓 Simulate Unblinded Biostat / Pharmacy Role</button>
+              <button type="button" id="btnJumpVaultTestFirewall" class="btn btn-indigo-soft btn-sm">🏛️ Open Vault to Test Firewall →</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Card 2: 25-Year Regulatory Archival Export -->
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2 class="card-title">📦 25-Year Regulatory eTMF Archive Builder (.zip)</h2>
+              <p class="card-sub">Generates a standalone, vendor-independent DIA 11-zone folder hierarchy containing every WORM PDF-1.4 document, companion 21 CFR Part 11 Certificate PDFs, CDISC eTMF-EMS JSON, and Audit Trail CSV.</p>
+            </div>
+          </div>
+          <div class="card-body">
+            <div style="background:#f0fdf4;border:1px solid #bbf7d0;border-radius:10px;padding:12px;font-size:12.3px;color:#14532d;margin-bottom:12px">
+              <strong>Zero Vendor Lock-In Guarantee:</strong> Unlike legacy vaults that trap PDFs behind proprietary object IDs, Podium TMF exports human-readable 11-zone folders ready for 25-year statutory retention or FDA/EMA submission in 1 click.
+            </div>
+            <button type="button" id="btnInspectorExportZip" class="btn btn-primary btn-sm">📦 Download Full 25-Year Regulatory Archive (.zip)</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Card 3: FDA BIMO / EMA GCP Read-Only Regulatory Inspector Room -->
+      <div class="card" style="margin-bottom:16px">
+        <div class="card-header">
+          <div>
+            <h2 class="card-title">👁️ FDA BIMO / EMA GCP Read-Only Regulatory Inspector Room</h2>
+            <p class="card-sub">Issue time-boxed, zone-scoped, site-scoped Read-Only Inspector Passes. Enter Inspector Mode to verify exactly what an FDA or EMA auditor can see — every record opened is logged to the Part 11 Audit Trail.</p>
+          </div>
+          <div style="display:flex;gap:8px">
+            ${state.activeInspectorPass ? `<button type="button" id="btnCardExitInspector" class="btn btn-rose-soft btn-sm">Exit Active Inspector Session</button>` : ''}
+            ${isInspectorReadOnly() ? '' : `<button type="button" id="btnIssueInspectorPass" class="btn btn-primary btn-sm">+ Issue Scoped Inspector Pass</button>`}
+          </div>
+        </div>
+        <div class="card-body">
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Inspector &amp; Regulatory Agency</th>
+                  <th>Authorized DIA Zones</th>
+                  <th>Authorized Site Scope</th>
+                  <th>Blinding Firewall</th>
+                  <th>Valid Through</th>
+                  <th>Inspector Room Session</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${passes.length === 0 ? `
+                  <tr><td colspan="6" style="text-align:center;padding:20px;color:#64748b">No regulatory inspector passes issued yet.</td></tr>
+                ` : passes.map((p) => {
+                  const isCurrent = state.activeInspectorPass && state.activeInspectorPass.id === p.id;
+                  return `
+                    <tr style="${isCurrent ? 'background:#fffbeb' : ''}">
+                      <td>
+                        <strong>${esc(p.inspectorName)}</strong>
+                        <div style="font-size:11.5px;color:#0369a1;font-weight:600">${esc(p.agency)}</div>
+                        <div style="font-size:11px;color:#64748b">${esc(p.inspectorEmail || '')}</div>
+                      </td>
+                      <td><code>${esc((p.allowedZones || ['ALL']).join(', '))}</code></td>
+                      <td><span class="badge badge-slate">${p.allowedSites === 'ALL' ? 'All Study Sites' : `Site ${esc(p.allowedSites)} Only`}</span></td>
+                      <td>
+                        <span class="badge ${p.allowUnblinded ? 'badge-rose' : 'badge-emerald'}">${p.allowUnblinded ? '🔓 Unblinded Permitted' : '🔒 Blinded Only (Zone 06/11 Redacted)'}</span>
+                      </td>
+                      <td style="font-size:12px">${esc(p.expiresOn || '2027-01-31')}</td>
+                      <td>
+                        <div style="display:flex;gap:6px;flex-wrap:wrap">
+                          ${isCurrent
+                            ? `<span class="badge badge-amber">👁️ Currently Previewing</span>`
+                            : `<button type="button" class="btn btn-primary btn-sm" data-enter-inspector="${esc(p.id)}">👁️ Enter Inspector Room</button>`}
+                          ${!isInspectorReadOnly() ? `<button type="button" class="btn btn-outline btn-sm" data-revoke-pass="${esc(p.id)}">Revoke</button>` : ''}
+                        </div>
+                      </td>
+                    </tr>
+                  `;
+                }).join('')}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      <!-- Card 4: Live Automated FDA Computer Software Assurance (CSA — IQ/OQ/PQ) Validation Suite -->
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <h2 class="card-title">🛡️ Automated FDA Computer Software Assurance (CSA — IQ / OQ / PQ) Self-Validation Suite</h2>
+            <p class="card-sub">Executes 10 live verification scripts across TOC integrity, WORM %PDF-1.4 compilation, SHA-256 verification, ALCOA+ quarantine, v1.0 → v2.0 supersession, DOA/1572 cross-checks, Unblinded firewall isolation, EDL timeliness, PKZIP CRC-32, and Part 11 certificates.</p>
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap">
+            <button type="button" id="btnRunFdaCsaSuite" class="btn btn-primary btn-sm">▶ Run Live 10-Script FDA CSA Validation</button>
+            ${csa ? `<button type="button" id="btnDownloadCsaCertPdf" class="btn btn-emerald btn-sm">📜 Download Signed CSA Validation Certificate (.pdf)</button>` : ''}
+          </div>
+        </div>
+        <div class="card-body">
+          ${!csa ? `
+            <div style="text-align:center;padding:24px;color:#475569;background:#f8fafc;border:1px dashed #cbd5e1;border-radius:10px">
+              Click <strong>▶ Run Live 10-Script FDA CSA Validation</strong> to execute live IQ/OQ/PQ verification against Podium TMF v2.0 and generate a downloadable PDF Validation Certificate.
+            </div>
+          ` : `
+            <div style="background:${csa.allPassed ? '#ecfdf5' : '#fef2f2'};border:1px solid ${csa.allPassed ? '#10b981' : '#ef4444'};border-radius:10px;padding:11px 14px;margin-bottom:12px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
+              <strong style="color:${csa.allPassed ? '#065f46' : '#991b1b'}">${csa.allPassed ? '✅ VALIDATED FOR INTENDED REGULATED USE' : '⚠️ REVIEW VALIDATION EXCEPTIONS'} — ${csa.passedCount} of ${csa.totalCount} Automated IQ/OQ/PQ Scripts Passed</strong>
+              <span style="font-size:12px;color:#475569">Executed UTC: <code>${esc(csa.executedAtUtc)}</code></span>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Script ID</th>
+                    <th>Phase</th>
+                    <th>Regulatory Requirement Under Test</th>
+                    <th>Verdict</th>
+                    <th>Objective Test Evidence</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${csa.results.map((r) => `
+                    <tr>
+                      <td><code style="font-weight:700">${esc(r.id)}</code></td>
+                      <td><span class="badge badge-indigo">${esc(r.phase)}</span></td>
+                      <td><strong>${esc(r.requirement)}</strong></td>
+                      <td><span class="badge ${r.passed ? 'badge-emerald' : 'badge-rose'}">${r.passed ? `✓ PASS (${r.durationMs}ms)` : '✕ FAIL'}</span></td>
+                      <td style="font-size:12px;color:#334155">${esc(r.evidence)}</td>
+                    </tr>
+                  `).join('')}
+                </tbody>
+              </table>
+            </div>
+          `}
+        </div>
+      </div>
+    `;
+
+    document.getElementById('btnSetBlindMode')?.addEventListener('click', () => {
+      if (state.activeInspectorPass) {
+        showToast('Exit Inspector Room first to toggle your internal sponsor clearance.', 'warning');
+        return;
+      }
+      state.blindingClearance = 'blinded';
+      renderAll();
+      showToast('🔒 Switched to Blinded Clinical Team clearance — Zone 06/11 unblinded records are now firewalled & redacted.');
+    });
+
+    document.getElementById('btnSetUnblindMode')?.addEventListener('click', () => {
+      if (state.activeInspectorPass) {
+        showToast('Inspector blinding is locked by the active Regulatory Inspector Pass.', 'warning');
+        return;
+      }
+      state.blindingClearance = 'unblinded';
+      renderAll();
+      showToast('🔓 Switched to Unblinded Biostatistician / Pharmacy clearance.');
+    });
+
+    document.getElementById('btnJumpVaultTestFirewall')?.addEventListener('click', () => {
+      state.currentView = 'cabinet';
+      renderAll();
+    });
+
+    document.getElementById('btnInspectorExportZip')?.addEventListener('click', () => exportFull25YearZipArchive(study));
+    document.getElementById('btnIssueInspectorPass')?.addEventListener('click', () => openIssueInspectorPassModal(study));
+    document.getElementById('btnCardExitInspector')?.addEventListener('click', () => {
+      state.activeInspectorPass = null;
+      renderAll();
+      showToast('Exited Read-Only Regulatory Inspector Room.');
+    });
+
+    root.querySelectorAll('[data-enter-inspector]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const pass = (study.inspectorPasses || []).find((x) => x.id === btn.dataset.enterInspector);
+        if (!pass) return;
+        state.activeInspectorPass = pass;
+        state.cabinetZoneFilter = 'ALL';
+        state.cabinetSiteFilter = pass.allowedSites && pass.allowedSites !== 'ALL' ? String(pass.allowedSites) : 'ALL';
+        appendAuditEvent(study, {
+          actorName: pass.inspectorName,
+          actorEmail: pass.inspectorEmail || 'inspector@regulatory.gov',
+          actorRole: `${pass.agency} Regulatory Inspector`,
+          action: 'INSPECTOR_SESSION_STARTED',
+          targetName: `${study.code} Read-Only Inspector Room`,
+          summary: `Entered scoped Read-Only Inspector Room (Zones: ${(pass.allowedZones || ['ALL']).join(', ')}; Sites: ${pass.allowedSites}; Unblinded: ${pass.allowUnblinded ? 'Yes' : 'Blocked'}).`,
+        });
+        await persistActiveStudy();
+        state.currentView = 'cabinet';
+        renderAll();
+        showToast(`👁️ Entered Read-Only Inspector Room as ${pass.inspectorName} (${pass.agency}).`);
+      });
+    });
+
+    root.querySelectorAll('[data-revoke-pass]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        if (!assertWritable()) return;
+        const idx = (study.inspectorPasses || []).findIndex((x) => x.id === btn.dataset.revokePass);
+        if (idx === -1) return;
+        const removed = study.inspectorPasses.splice(idx, 1)[0];
+        appendAuditEvent(study, {
+          action: 'INSPECTOR_PASS_REVOKED',
+          targetName: `${removed.inspectorName} (${removed.agency})`,
+          summary: `Revoked regulatory inspector pass.`,
+        });
+        await persistActiveStudy();
+        renderAll();
+        showToast(`Revoked inspector pass for ${removed.inspectorName}.`);
+      });
+    });
+
+    document.getElementById('btnRunFdaCsaSuite')?.addEventListener('click', async () => {
+      const btn = document.getElementById('btnRunFdaCsaSuite');
+      btn.disabled = true;
+      btn.textContent = 'Running 10 IQ/OQ/PQ Scripts...';
+      const report = await window.TMF_VAULT_ENGINE.runFdaCsaValidationSuite(study);
+      state.csaReport = report;
+      if (!isInspectorReadOnly()) {
+        appendAuditEvent(study, {
+          action: 'FDA_CSA_VALIDATION_EXECUTED',
+          targetName: 'Podium TMF Authoritative Vault v2.0',
+          summary: `Executed Automated FDA CSA (IQ/OQ/PQ) Validation Suite: ${report.passedCount}/${report.totalCount} scripts PASSED.`,
+        });
+        await persistActiveStudy();
+      }
+      renderAll();
+      showToast(`🛡️ FDA CSA Validation Complete: ${report.passedCount}/${report.totalCount} IQ/OQ/PQ scripts PASSED!`);
+    });
+
+    document.getElementById('btnDownloadCsaCertPdf')?.addEventListener('click', () => {
+      if (!state.csaReport) return;
+      const u = state.user || {};
+      const signer = `${u.firstName || 'David'} ${u.lastName || 'Nader'}`.trim();
+      const pdfBytes = window.TMF_VAULT_ENGINE.generateCsaCertificatePdfBytes(state.csaReport, signer);
+      const fn = `${study.code}_Podium_TMF_v2_FDA_CSA_Validation_Certificate.pdf`;
+      downloadBinaryBlob(fn, pdfBytes, 'application/pdf');
+      showToast(`📜 Downloaded signed FDA CSA Validation Certificate (${fn})`);
+    });
+  }
+
+  function openIssueInspectorPassModal(study) {
+    if (!assertWritable()) return;
+    const defaultExp = new Date(Date.now() + 14 * 86400 * 1000).toISOString().slice(0, 10);
+    openModal(`
+      <div class="modal-header">
+        <h3>👁️ + Issue Scoped Read-Only Regulatory Inspector Pass</h3>
+        <button type="button" class="btn btn-outline btn-sm" id="btnClosePassModal">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="grid-2">
+          <label class="field"><span>Inspector Full Name *</span><input type="text" id="ipName" placeholder="e.g., Dr. Evelyn Cho, Consumer Safety Officer" /></label>
+          <label class="field"><span>Inspector Official Email *</span><input type="email" id="ipEmail" placeholder="e.g., evelyn.cho@fda.hhs.gov" /></label>
+        </div>
+        <div class="grid-2">
+          <label class="field">
+            <span>Regulatory Authority / Audit Body *</span>
+            <select id="ipAgency">
+              <option value="FDA CDER OSI / BIMO">FDA CDER OSI / BIMO</option>
+              <option value="EMA GCP Inspectors Working Group">EMA GCP Inspectors Working Group</option>
+              <option value="UK MHRA GCP Inspectorate">UK MHRA GCP Inspectorate</option>
+              <option value="PMDA Japan">PMDA Japan</option>
+              <option value="Independent Sponsor QA Audit">Independent Sponsor QA Audit</option>
+            </select>
+          </label>
+          <label class="field"><span>Access Expiration Date *</span><input type="date" id="ipExpires" value="${esc(defaultExp)}" /></label>
+        </div>
+        <div class="grid-2">
+          <label class="field">
+            <span>Authorized DIA Zones (comma-separated or ALL)</span>
+            <input type="text" id="ipZones" value="01, 02, 04, 05" placeholder="e.g., ALL or 01, 02, 04, 05" />
+          </label>
+          <label class="field">
+            <span>Authorized Site Scope</span>
+            <select id="ipSites">
+              <option value="ALL">All Study Sites</option>
+              ${(study.sites || []).map((s) => `<option value="${esc(s.siteNumber)}">Site ${esc(s.siteNumber)} (${esc(s.institution)}) Only</option>`).join('')}
+            </select>
+          </label>
+        </div>
+        <label style="display:flex;align-items:center;gap:8px;font-size:12.5px;margin-top:6px">
+          <input type="checkbox" id="ipUnblinded" />
+          <span><strong>Grant Unblinded Clearance</strong> (Unchecked = enforce Blinded Firewall &amp; redact Zone 06/11 Randomization/IP records)</span>
+        </label>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-outline" id="btnCancelPassModal">Cancel</button>
+        <button type="button" class="btn btn-primary" id="btnCreatePassModal">Issue Read-Only Inspector Pass</button>
+      </div>
+    `);
+    document.getElementById('btnClosePassModal').onclick = closeModal;
+    document.getElementById('btnCancelPassModal').onclick = closeModal;
+    document.getElementById('btnCreatePassModal').onclick = async () => {
+      const inspectorName = document.getElementById('ipName').value.trim();
+      const inspectorEmail = document.getElementById('ipEmail').value.trim();
+      const agency = document.getElementById('ipAgency').value;
+      const expiresOn = document.getElementById('ipExpires').value;
+      const rawZones = document.getElementById('ipZones').value.trim().toUpperCase();
+      const allowedZones = (!rawZones || rawZones === 'ALL')
+        ? ['01', '02', '03', '04', '05', '06', '07', '08', '09', '10', '11']
+        : rawZones.split(',').map((z) => z.trim().padStart(2, '0')).filter(Boolean);
+      const allowedSites = document.getElementById('ipSites').value;
+      const allowUnblinded = document.getElementById('ipUnblinded').checked;
+      if (!inspectorName) { showToast('Enter Inspector Full Name.', 'error'); return; }
+
+      study.inspectorPasses = study.inspectorPasses || [];
+      const newPass = {
+        id: 'pass-' + Date.now().toString(36),
+        inspectorName,
+        inspectorEmail: inspectorEmail || 'inspector@regulatory.gov',
+        agency,
+        allowedZones,
+        allowedSites,
+        allowUnblinded,
+        expiresOn,
+      };
+      study.inspectorPasses.unshift(newPass);
+      appendAuditEvent(study, {
+        action: 'INSPECTOR_PASS_ISSUED',
+        targetName: `${inspectorName} (${agency})`,
+        summary: `Issued Read-Only Inspector Pass valid through ${expiresOn} (Zones: ${allowedZones.join(', ')}; Sites: ${allowedSites}; Unblinded: ${allowUnblinded ? 'Permitted' : 'Firewalled'}).`,
+      });
+      await persistActiveStudy();
+      closeModal();
+      renderAll();
+      showToast(`👁️ Issued Read-Only Inspector Pass for ${inspectorName} (${agency}).`);
+    };
+  }
+
+  // ==========================================================================
+  // VIEW 5B: OPTIONAL EXTERNAL PARTNER EXPORT BRIDGE & REMOTE MCP SERVER (/mcp)
   // ==========================================================================
 
   function renderVeevaMcpView(root, study) {
@@ -2197,15 +3254,19 @@
     }
 
     const mcpToolsCatalog = [
-      { name: 'podium_list_studies_and_queues', access: 'Read-Only', desc: 'Lists studies with Filed Cabinet, Ready Staging, Holding Pen, and Veeva Vault sync counts.' },
-      { name: 'podium_list_filed_documents', access: 'Read-Only', desc: 'Lists ALCOA+ passed, Part 11 signed documents (filterable by site or unsynced Veeva delta).' },
-      { name: 'veeva_map_dia_to_vault_taxonomy', access: 'Read-Only', desc: 'Maps DIA Reference Model Artifact # to Veeva type__v, subtype__v, classification__v, & external_id__v.' },
-      { name: 'veeva_vql_query_documents', access: 'Read-Only VQL', desc: 'Executes VQL SELECT queries against connected Veeva Vault eTMF documents & metadata.' },
-      { name: 'veeva_file_approved_document', access: 'GxP-Gated Write', desc: 'Files a Part 11 signed document to Veeva Vault POST /objects/documents (blocks Holding Pen / unsigned items).' },
-      { name: 'veeva_sync_all_unfiled_approved_documents', access: 'GxP-Gated Batch', desc: 'Idempotently pushes all Part 11 approved records not yet synced to Veeva Vault.' },
+      { name: 'podium_list_studies_and_queues', access: 'Read-Only', desc: 'Lists studies with Authoritative Vault, Ready Staging, Holding Pen, and optional mirror counts.' },
+      { name: 'podium_list_filed_documents', access: 'Read-Only', desc: 'Lists ALCOA+ passed, Part 11 signed documents in Podium TMF Authoritative Vault.' },
+      { name: 'veeva_map_dia_to_vault_taxonomy', access: 'Read-Only', desc: 'Maps DIA Reference Model Artifact # to external Vault type__v, subtype__v, classification__v.' },
+      { name: 'veeva_vql_query_documents', access: 'Read-Only VQL', desc: 'Executes optional VQL SELECT queries against a partner Vault endpoint.' },
+      { name: 'veeva_file_approved_document', access: 'GxP-Gated Write', desc: 'Optionally mirrors a Part 11 signed document to an external partner Vault (blocks Holding Pen items).' },
+      { name: 'veeva_sync_all_unfiled_approved_documents', access: 'GxP-Gated Batch', desc: 'Idempotently mirrors Part 11 approved delta records to a partner Vault.' },
     ];
 
     root.innerHTML = `
+      <div style="background:linear-gradient(90deg,#f0fdfa,#eff6ff);border:1px solid #99f6e4;border-radius:12px;padding:12px 16px;margin-bottom:16px;font-size:12.5px;color:#0f172a">
+        <strong>🏛️ Podium TMF is your primary, standalone Authoritative eTMF Vault of Record.</strong>
+        External Partner Export below is <strong>100% optional</strong> (disabled by default on Part 11 filing) — use it only when co-developing with an external sponsor/CRO that requests a mirrored copy, or use the <strong>Remote MCP Server (<code>/mcp</code>)</strong> to connect Claude / AI workflows directly to Podium TMF.
+      </div>
       <div class="kpi-row">
         <div class="kpi-card accent-emerald">
           <div class="kpi-label">Synced to Veeva Vault</div>
@@ -3007,6 +4068,11 @@
               <option value="QA_OVERRIDE_SIGNED" ${state.auditActionFilter === 'QA_OVERRIDE_SIGNED' ? 'selected' : ''}>QA_OVERRIDE_SIGNED</option>
               <option value="TOC_CUSTOMIZED" ${state.auditActionFilter === 'TOC_CUSTOMIZED' ? 'selected' : ''}>TOC_CUSTOMIZED</option>
               <option value="CROSS_DOC_AUDIT_RUN" ${state.auditActionFilter === 'CROSS_DOC_AUDIT_RUN' ? 'selected' : ''}>CROSS_DOC_AUDIT_RUN</option>
+              <option value="DOCUMENT_SUPERSEDED" ${state.auditActionFilter === 'DOCUMENT_SUPERSEDED' ? 'selected' : ''}>DOCUMENT_SUPERSEDED</option>
+              <option value="INSPECTOR_RECORD_VIEWED" ${state.auditActionFilter === 'INSPECTOR_RECORD_VIEWED' ? 'selected' : ''}>INSPECTOR_RECORD_VIEWED</option>
+              <option value="REGULATORY_25YR_ARCHIVE_EXPORTED" ${state.auditActionFilter === 'REGULATORY_25YR_ARCHIVE_EXPORTED' ? 'selected' : ''}>REGULATORY_25YR_ARCHIVE_EXPORTED</option>
+              <option value="FDA_CSA_VALIDATION_EXECUTED" ${state.auditActionFilter === 'FDA_CSA_VALIDATION_EXECUTED' ? 'selected' : ''}>FDA_CSA_VALIDATION_EXECUTED</option>
+              <option value="SITE_EDL_GENERATED" ${state.auditActionFilter === 'SITE_EDL_GENERATED' ? 'selected' : ''}>SITE_EDL_GENERATED</option>
             </select>
           </div>
 
@@ -3075,13 +4141,36 @@
 
   function downloadTextFile(filename, content, mime) {
     const blob = new Blob([content], { type: mime || 'text/plain;charset=utf-8' });
+    downloadBinaryBlob(filename, blob);
+  }
+
+  function downloadBinaryBlob(filename, bytesOrBlob, mime) {
+    const blob = bytesOrBlob instanceof Blob
+      ? bytesOrBlob
+      : new Blob([bytesOrBlob], { type: mime || 'application/octet-stream' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
     a.download = filename;
     document.body.appendChild(a);
     a.click();
-    setTimeout(() => { URL.revokeObjectURL(url); a.remove(); }, 200);
+    setTimeout(() => { URL.revokeObjectURL(url); a.remove(); }, 350);
+  }
+
+  async function exportFull25YearZipArchive(study) {
+    if (!study || !window.TMF_VAULT_ENGINE) return;
+    const includeUnb = canViewUnblindedRecords();
+    showToast(`📦 Compiling 25-Year DIA 11-Zone Regulatory Archive (.zip) for ${study.code}...`);
+    const arch = await window.TMF_VAULT_ENGINE.buildRegulatoryEtmfZipBlob(study, includeUnb);
+    downloadBinaryBlob(arch.archiveFileName, arch.blob, 'application/zip');
+    appendAuditEvent(study, {
+      action: 'REGULATORY_25YR_ARCHIVE_EXPORTED',
+      targetName: arch.archiveFileName,
+      summary: `Exported 25-Year Regulatory eTMF Archive (.zip) containing ${arch.recordCount} filed PDFs, ${arch.recordCount} 21 CFR Part 11 Certificates, CDISC eTMF-EMS JSON & Audit Trail (${includeUnb ? 'Unblinded Included' : 'Blinded-Safe Filtered'}).`,
+    });
+    await persistActiveStudy();
+    renderSidebarAndHeader();
+    showToast(`📦 Downloaded ${arch.archiveFileName} (${arch.fileCount} archival files)!`);
   }
 
   function exportFiledCabinetCsv(study) {
@@ -3167,6 +4256,7 @@
         filedDocuments: [],
         stagingQueue: [],
         holdingPen: [],
+        inspectorPasses: [],
         auditTrail: [],
       };
       appendAuditEvent(newSt, {
@@ -3243,6 +4333,21 @@
     state.studies = await window.TMF_API.loadStudies();
     state.activeStudyId = state.studies[0] ? state.studies[0].id : null;
     renderAll();
+
+    // Support cross-suite URL auto-filing (?autofiling=plans_smp | select_cda_site104 | activate_siv_site104)
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const afKey = params.get('autofiling');
+      if (afKey && window.TMF_VAULT_ENGINE) {
+        const pkg = (window.TMF_VAULT_ENGINE.SUITE_AUTOFILING_PACKAGES || []).find((p) => p.key === afKey);
+        if (pkg) {
+          window.history.replaceState({}, '', window.location.pathname);
+          await ingestDocumentPayload(pkg.fileName, pkg.content, 240, `Auto-Filed from ${pkg.sourceModule}`, {
+            blindingAccess: pkg.blindingAccess,
+          });
+        }
+      }
+    } catch (_e) { /* ignore */ }
   }
 
   async function init() {
@@ -3263,16 +4368,40 @@
       renderAll();
     });
 
-    document.getElementById('btnNewStudy').addEventListener('click', openNewStudyModal);
+    document.getElementById('btnNewStudy').addEventListener('click', () => {
+      if (assertWritable()) openNewStudyModal();
+    });
     document.getElementById('btnTopCustomizeToc').addEventListener('click', () => {
+      if (!assertWritable()) return;
       const st = getActiveStudy();
       if (st) openTocCustomizerModal(st);
+    });
+    document.getElementById('btnToggleBlinding')?.addEventListener('click', () => {
+      if (state.activeInspectorPass) {
+        showToast('👁️ Blinding clearance is locked by the active Regulatory Inspector Pass. Exit Inspector View first.', 'warning');
+        return;
+      }
+      state.blindingClearance = state.blindingClearance === 'unblinded' ? 'blinded' : 'unblinded';
+      renderAll();
+      showToast(state.blindingClearance === 'unblinded'
+        ? '🔓 Clearance: Unblinded (Zone 06/11 Randomization & IP records accessible)'
+        : '🔒 Clearance: Blinded Team (Zone 06/11 Randomization & IP records firewalled & redacted)');
+    });
+    document.getElementById('btnExitInspectorMode')?.addEventListener('click', () => {
+      state.activeInspectorPass = null;
+      renderAll();
+      showToast('Exited Read-Only Regulatory Inspector Room.');
+    });
+    document.getElementById('btnTopExportZip')?.addEventListener('click', () => {
+      const st = getActiveStudy();
+      if (st) exportFull25YearZipArchive(st);
     });
     document.getElementById('btnTopQuickCopilot').addEventListener('click', () => {
       state.currentView = 'copilot';
       renderAll();
     });
     document.getElementById('btnTopUploadDoc').addEventListener('click', () => {
+      if (!assertWritable()) return;
       document.getElementById('globalFileInput').click();
     });
     document.getElementById('globalFileInput').addEventListener('change', async (e) => {

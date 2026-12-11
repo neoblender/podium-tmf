@@ -94,7 +94,23 @@
           <span id="badgeStagingCount" class="nav-count nav-count-emerald">0</span>
         </button>
 
-        <div class="nav-section-label">INSPECTION INTELLIGENCE &amp; CABINET</div>
+        <div class="nav-section-label">AUTHORITATIVE eTMF VAULT</div>
+        <button type="button" class="nav-item" data-view="cabinet">
+          <span class="nav-step">🏛️</span>
+          <span class="nav-copy">
+            <strong>Authoritative eTMF Vault</strong>
+            <small>WORM PDFs, Lineage &amp; DIA TOC</small>
+          </span>
+          <span id="badgeCabinetCount" class="nav-count">0</span>
+        </button>
+        <button type="button" class="nav-item" data-view="edl">
+          <span class="nav-step">📊</span>
+          <span class="nav-copy">
+            <strong>EDL &amp; TMF Health</strong>
+            <small>Placeholders, Timeliness &amp; Readiness</small>
+          </span>
+          <span id="badgeEdlPct" class="nav-count nav-count-emerald">0%</span>
+        </button>
         <button type="button" class="nav-item" data-view="reconcile">
           <span class="nav-step">🔗</span>
           <span class="nav-copy">
@@ -103,21 +119,13 @@
           </span>
           <span id="badgeReconcileGaps" class="nav-count nav-count-amber">0</span>
         </button>
-        <button type="button" class="nav-item" data-view="cabinet">
-          <span class="nav-step">🗂️</span>
+        <button type="button" class="nav-item" data-view="inspector">
+          <span class="nav-step">👁️</span>
           <span class="nav-copy">
-            <strong>eTMF Cabinet &amp; DIA TOC</strong>
-            <small>11-Zone Filing Tree &amp; Custom TOC</small>
+            <strong>Inspector Room &amp; CSA</strong>
+            <small>Unblinded Firewall &amp; FDA Audit</small>
           </span>
-          <span id="badgeCabinetCount" class="nav-count">0</span>
-        </button>
-        <button type="button" class="nav-item" data-view="veeva">
-          <span class="nav-step">🔌</span>
-          <span class="nav-copy">
-            <strong>Veeva Vault &amp; MCP</strong>
-            <small>Auto-Filing, VQL &amp; /mcp Tools</small>
-          </span>
-          <span id="badgeVeevaCount" class="nav-count nav-count-emerald">0</span>
+          <span class="nav-count">BIMO</span>
         </button>
         <button type="button" class="nav-item" data-view="copilot">
           <span class="nav-step">✨</span>
@@ -134,6 +142,14 @@
             <small>SHA-256 Signatures &amp; Diffs</small>
           </span>
           <span id="badgeAuditCount" class="nav-count">0</span>
+        </button>
+        <button type="button" class="nav-item" data-view="veeva">
+          <span class="nav-step">📤</span>
+          <span class="nav-copy">
+            <strong>Partner Export &amp; /mcp</strong>
+            <small>Optional Outbound Bridge &amp; MCP</small>
+          </span>
+          <span id="badgeVeevaCount" class="nav-count">Opt</span>
         </button>
       </nav>
 
@@ -164,6 +180,15 @@
 
     <!-- Main Area -->
     <main class="main-area">
+      <!-- Regulatory Inspector Read-Only Mode Banner -->
+      <div id="inspectorModeBanner" class="inspector-banner hidden">
+        <div>
+          <strong>👁️ REGULATORY INSPECTOR ROOM ACTIVE (STRICT READ-ONLY)</strong> —
+          <span id="inspectorBannerDetail">FDA / EMA BIMO Audit Session · Uploads &amp; Edits Disabled · Every Document Inspection Logged to 21 CFR Part 11 Trail</span>
+        </div>
+        <button type="button" id="btnExitInspectorMode" class="btn btn-outline btn-sm" style="background:#fff">Exit Inspector View</button>
+      </div>
+
       <header class="topbar">
         <div class="topbar-left">
           <div class="topbar-title-row">
@@ -173,8 +198,10 @@
           <p id="viewSubtitle" class="topbar-sub">Ingest trial or site documents, run configurable ALCOA+ &amp; study-specific checks, and auto-route exceptions vs. QC-passed staging packages.</p>
         </div>
         <div class="topbar-right">
-          <button type="button" id="btnTopCustomizeToc" class="btn btn-outline btn-sm">⚙️ Customize / Upload TMF TOC</button>
-          <button type="button" id="btnTopQuickCopilot" class="btn btn-indigo-soft btn-sm">✨ Ask Claude Opus 5.5</button>
+          <button type="button" id="btnToggleBlinding" class="btn btn-outline btn-sm" title="Toggle Blinded vs Unblinded Clearance Firewall">🔓 Clearance: Unblinded</button>
+          <button type="button" id="btnTopExportZip" class="btn btn-outline btn-sm" title="Download full 25-year DIA 11-Zone Regulatory eTMF Archive (.zip) with PDFs & Part 11 Certificates">📦 25-Yr Archive (.zip)</button>
+          <button type="button" id="btnTopCustomizeToc" class="btn btn-outline btn-sm">⚙️ Custom TOC</button>
+          <button type="button" id="btnTopQuickCopilot" class="btn btn-indigo-soft btn-sm">✨ Opus 5.5</button>
           <button type="button" id="btnTopUploadDoc" class="btn btn-primary btn-sm">+ Ingest Document(s)</button>
         </div>
       </header>
@@ -198,6 +225,7 @@
   <script src="js/tmfReferenceModel.js"></script>
   <script src="js/sampleTmf.js"></script>
   <script src="js/api.js"></script>
+  <script src="js/vaultEngine.js"></script>
   <script src="js/app.js"></script>
 </body>
 </html>

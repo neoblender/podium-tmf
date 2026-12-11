@@ -7,7 +7,7 @@
   'use strict';
 
   const CADENCE_ADMIN_URL = 'https://cadenceclinical-admin.netlify.app';
-  const LS_STUDIES = 'podium_tmf_studies_v1';
+  const LS_STUDIES = 'podium_tmf_studies_v2';
   const LS_USERS = 'podium_tmf_local_users_v1';
   const LS_SESSION = 'podium_tmf_local_session_v1';
   const LS_SIGNATURES = 'podium_tmf_local_part11_sigs_v1';
@@ -684,7 +684,7 @@
 
   // Cross-Document Reconciliation Engine: DOA (05.02.18) <-> 1572 (05.02.02) <-> CV (05.02.04) <-> Med License (05.02.05) <-> GCP (05.02.07)
   function computeSiteReconciliationMatrix(study) {
-    const filed = study.filedDocuments || [];
+    const filed = (study.filedDocuments || []).filter((d) => (d.lifecycleStatus || 'Effective') !== 'Superseded');
     const holding = study.holdingPen || [];
     const staging = study.stagingQueue || [];
     const todayIso = new Date().toISOString().slice(0, 10);
