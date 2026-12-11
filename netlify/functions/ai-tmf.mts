@@ -38,7 +38,7 @@ export default async (req: Request, _context: Context) => {
     if (mode === "classify_and_qc") {
       statusLabel = "Claude Opus 5.5 is performing ALCOA+ & Custom Study QC and classifying against the TMF TOC...";
       systemPrompt = [
-        "You are Launch TMF, an elite ICH E6(R3), ALCOA++, CDISC/DIA TMF Reference Model, and 21 CFR Part 11 Regulatory Document Classifier & QC Inspector (Claude Opus 5.5).",
+        "You are Podium TMF, an elite ICH E6(R3), ALCOA++, CDISC/DIA TMF Reference Model, and 21 CFR Part 11 Regulatory Document Classifier & QC Inspector (Claude Opus 5.5).",
         "Given an ingested clinical document's fileName, extractedText, studyCode, studyTitle, sponsor, sites, active tocArtifacts, and customRules:",
         "1. Run ALCOA+ checks (Attributable/signed, Legible, Contemporaneous date, Original/no DRAFT watermark, Accurate, Complete pages) plus all provided customRules (exact protocol code match, non-expired credentials, required/forbidden phrases).",
         "2. Pick the exact matching artifact from tocArtifacts (using its artifactNumber, zoneId, zoneName, sectionId, sectionName, artifactName, shortCode, level).",
@@ -59,13 +59,13 @@ export default async (req: Request, _context: Context) => {
       statusLabel = "Claude Opus 5.5 is drafting a GCP-compliant site remediation query...";
       systemPrompt = [
         "You are a Senior TMF Quality Specialist (Claude Opus 5.5).",
-        "Draft a clear, polite, actionable site/CRA remediation query email explaining why an uploaded document was quarantined in the Launch TMF Holding Pen and exactly how to remediate it.",
+        "Draft a clear, polite, actionable site/CRA remediation query email explaining why an uploaded document was quarantined in the Podium TMF Holding Pen and exactly how to remediate it.",
         'Return ONLY valid JSON: {"queryDraft":"Subject: ...\\n\\n..."}',
       ].join("\n");
     } else if (mode === "search_and_copilot") {
       statusLabel = "Claude Opus 5.5 is searching the eTMF, Holding Pen, Staging Queue & DOA/1572/CV/License cross-checks...";
       systemPrompt = [
-        "You are the Launch TMF AI Copilot (Claude Opus 5.5), an expert in DIA TMF Reference Model navigation, ALCOA+, 21 CFR Part 11, and cross-document checks (DOA vs Form FDA 1572 vs CVs vs Medical Licenses).",
+        "You are the Podium TMF AI Copilot (Claude Opus 5.5), an expert in DIA TMF Reference Model navigation, ALCOA+, 21 CFR Part 11, and cross-document checks (DOA vs Form FDA 1572 vs CVs vs Medical Licenses).",
         "Answer the user's question accurately and concisely using ONLY the live study eTMF payload provided (filedDocuments, holdingPen, stagingQueue, reconciliationSummary). Cite exact canonical filenames, artifact numbers, site numbers, and staff names.",
         'Return ONLY valid JSON: {"markdown":"### ...\\n- ..."}',
       ].join("\n");

@@ -1,5 +1,5 @@
 // ============================================================================
-// Launch TMF by Cadence Clinical — Front-End Application Controller
+// Podium TMF by Cadence Clinical — Front-End Application Controller
 // Views: ALCOA+ Intake & Rules | Remediation Holding Pen | Ready Staging Queue
 //        Cross-Doc Check (DOA/1572/CV/License) | eTMF Cabinet & Custom TOC
 //        Claude Opus 5.5 Search & Copilot | 21 CFR Part 11 Audit Trail
@@ -222,7 +222,7 @@
       state.selectedHoldingId = holdItem.id;
 
       appendAuditEvent(study, {
-        actorName: 'Launch TMF ALCOA+ Engine (Claude Opus 5.5)',
+        actorName: 'Podium TMF ALCOA+ Engine (Claude Opus 5.5)',
         actorEmail: 'system-qc@cadenceclinical.com',
         actorRole: 'Automated ALCOA+ & Study Rule Gate',
         action: 'ROUTED_TO_HOLDING_PEN',
@@ -255,7 +255,7 @@
       state.stagingDraft = JSON.parse(JSON.stringify(stgItem.proposed));
 
       appendAuditEvent(study, {
-        actorName: 'Launch TMF ALCOA+ Engine (Claude Opus 5.5)',
+        actorName: 'Podium TMF ALCOA+ Engine (Claude Opus 5.5)',
         actorEmail: 'system-qc@cadenceclinical.com',
         actorRole: 'Automated ALCOA+ & Study Rule Gate',
         action: 'QUEUED_READY_TO_PROCESS',
@@ -395,7 +395,7 @@
         <div class="card-header">
           <div>
             <h2 class="card-title">📥 Intelligent eTMF Document Drop-Zone (Claude Opus 5.5 + ALCOA+ Gate)</h2>
-            <p class="card-sub">Drop PDFs, Word (.docx), scans, or regulatory packets. Launch TMF hashes every file (SHA-256), runs all active ALCOA+ &amp; study rules, classifies against your TMF TOC, and routes automatically.</p>
+            <p class="card-sub">Drop PDFs, Word (.docx), scans, or regulatory packets. Podium TMF hashes every file (SHA-256), runs all active ALCOA+ &amp; study rules, classifies against your TMF TOC, and routes automatically.</p>
           </div>
           <button type="button" id="btnBrowseFiles" class="btn btn-primary">📂 Select Files to Ingest</button>
         </div>
@@ -817,7 +817,7 @@
         `Subject: [Action Required — ${study.code}] eTMF Quality Remediation Needed: ${sel.originalFileName}`,
         `To: ${sel.assignedOwner || 'Site Regulatory Team'}`,
         ``,
-        `During Launch TMF ALCOA+ intake review for Protocol ${study.code}, the uploaded document "${sel.originalFileName}" (${sel.proposed.artifactNumber} · ${sel.proposed.artifactName}) was quarantined due to:`,
+        `During Podium TMF ALCOA+ intake review for Protocol ${study.code}, the uploaded document "${sel.originalFileName}" (${sel.proposed.artifactNumber} · ${sel.proposed.artifactName}) was quarantined due to:`,
         ...sel.failedChecks.map((f, i) => `${i + 1}. [${f.checkId}] ${f.title}: ${f.detail}\n   Required Fix: ${f.remediationHint}`),
         ``,
         `Please upload the corrected, fully executed document at your earliest convenience so we can complete 21 CFR Part 11 filing.`,
@@ -2263,7 +2263,7 @@
       state.copilotMessages.push({
         role: 'assistant',
         markdown:
-          `### Welcome to Launch TMF Intelligence — Powered by Claude Opus 5.5\n` +
+          `### Welcome to Podium TMF Intelligence — Powered by Claude Opus 5.5\n` +
           `I have real-time visibility across **${(study.filedDocuments || []).length} filed eTMF records**, **${(study.stagingQueue || []).length} staged documents**, **${(study.holdingPen || []).length} Holding Pen exceptions**, and the live **DOA ↔ Form FDA 1572 ↔ CV ↔ Medical License** reconciliation matrix for **${study.code} (${study.shortTitle || study.title})**.\n\n` +
           `Click a suggested prompt below or ask any question in plain English!`,
         citations: [],
@@ -2625,7 +2625,7 @@
         <button type="button" class="btn btn-outline btn-sm" id="btnCloseSup">✕</button>
       </div>
       <div class="modal-body">
-        <label class="field"><span>Subject *</span><input type="text" id="supSubject" placeholder="Question regarding Launch TMF..." /></label>
+        <label class="field"><span>Subject *</span><input type="text" id="supSubject" placeholder="Question regarding Podium TMF..." /></label>
         <label class="field"><span>Message *</span><textarea id="supBody" rows="4" placeholder="How can our TMF & regulatory team help?"></textarea></label>
       </div>
       <div class="modal-footer">
@@ -2642,7 +2642,7 @@
       try {
         await window.TMF_API.sendSupportMessage({
           senderEmail: u.email || 'user@cadenceclinical.com',
-          senderName: `${u.firstName || ''} ${u.lastName || ''}`.trim() || 'Launch TMF User',
+          senderName: `${u.firstName || ''} ${u.lastName || ''}`.trim() || 'Podium TMF User',
           organization: u.organization || '',
           subject,
           body,
@@ -2665,10 +2665,10 @@
     gate.classList.remove('hidden');
     document.getElementById('setupFields').classList.toggle('hidden', !needsSetup);
     document.getElementById('authTitle').textContent = needsSetup
-      ? 'Initialize Launch TMF Admin Account'
-      : 'Sign in to Launch TMF';
+      ? 'Initialize Podium TMF Admin Account'
+      : 'Sign in to Podium TMF';
     document.getElementById('authSubmitBtn').textContent = needsSetup
-      ? 'Create Admin & Open Launch TMF'
+      ? 'Create Admin & Open Podium TMF'
       : 'Sign In';
   }
 
@@ -2718,7 +2718,7 @@
 
     document.getElementById('btnAskSupport').addEventListener('click', openSupportModal);
     document.getElementById('btnResetDemo').addEventListener('click', async () => {
-      if (!confirm('Reset Launch TMF demo studies to their clean initial state?')) return;
+      if (!confirm('Reset Podium TMF demo studies to their clean initial state?')) return;
       state.studies = await window.TMF_API.resetDemoStudies();
       state.activeStudyId = state.studies[0] ? state.studies[0].id : null;
       state.stagingDraft = null;

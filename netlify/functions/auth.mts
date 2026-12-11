@@ -106,7 +106,7 @@ export default async (req: Request, _context: Context) => {
       const suiteRole = String(claims.suiteRole || "member");
       const mods = (claims.modules || {}) as Record<string, unknown>;
       if (suiteRole !== "super_admin" && mods.tmf === false) {
-        return jsonResponse({ error: "Launch TMF is not enabled on your account." }, 403);
+        return jsonResponse({ error: "Podium TMF is not enabled on your account." }, 403);
       }
 
       const email = String(claims.email || "").trim().toLowerCase();

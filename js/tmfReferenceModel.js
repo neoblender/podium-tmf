@@ -1,5 +1,5 @@
 // ============================================================================
-// Launch TMF by Cadence Clinical — DIA / CDISC TMF Reference Model (v3.3.1+)
+// Podium TMF by Cadence Clinical — DIA / CDISC TMF Reference Model (v3.3.1+)
 // Preloaded 11-Zone TOC + Custom TOC CSV/JSON Importer/Exporter + ALCOA+ Rules
 // ============================================================================
 

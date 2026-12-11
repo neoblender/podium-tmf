@@ -1,5 +1,5 @@
 // ============================================================================
-// Launch TMF by Cadence Clinical — Realistic Clinical Trial eTMF Dataset
+// Podium TMF by Cadence Clinical — Realistic Clinical Trial eTMF Dataset
 // Includes Filed TMF Cabinet, Ready-to-Process Staging Queue, Holding Pen,
 // Structured DOA / 1572 / CV / Medical License Cross-Doc Records & Audit Log
 // ============================================================================
@@ -1415,7 +1415,7 @@
         {
           id: 'aud-9002',
           timestampUtc: '2026-12-10T17:40:05Z',
-          actorName: 'Launch TMF ALCOA+ Engine (Claude Opus 5.5)',
+          actorName: 'Podium TMF ALCOA+ Engine (Claude Opus 5.5)',
           actorEmail: 'system-qc@cadenceclinical.com',
           actorRole: 'Automated ALCOA+ & Study Rule Gate',
           action: 'ROUTED_TO_HOLDING_PEN',
@@ -1429,7 +1429,7 @@
         {
           id: 'aud-9003',
           timestampUtc: '2026-12-10T17:44:08Z',
-          actorName: 'Launch TMF ALCOA+ Engine (Claude Opus 5.5)',
+          actorName: 'Podium TMF ALCOA+ Engine (Claude Opus 5.5)',
           actorEmail: 'system-qc@cadenceclinical.com',
           actorRole: 'Automated ALCOA+ & Study Rule Gate',
           action: 'ROUTED_TO_HOLDING_PEN',
@@ -1443,7 +1443,7 @@
         {
           id: 'aud-9004',
           timestampUtc: '2026-12-10T18:15:04Z',
-          actorName: 'Launch TMF ALCOA+ Engine (Claude Opus 5.5)',
+          actorName: 'Podium TMF ALCOA+ Engine (Claude Opus 5.5)',
           actorEmail: 'system-qc@cadenceclinical.com',
           actorRole: 'Automated ALCOA+ & Study Rule Gate',
           action: 'QUEUED_READY_TO_PROCESS',

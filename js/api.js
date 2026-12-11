@@ -1,5 +1,5 @@
 // ============================================================================
-// Launch TMF by Cadence Clinical — Cloud + Local API Layer & Deterministic Engine
+// Podium TMF by Cadence Clinical — Cloud + Local API Layer & Deterministic Engine
 // Supports Cadence Suite SSO, Netlify DB, 21 CFR Part 11 e-Sign & Claude Opus 5.5
 // ============================================================================
 
@@ -7,10 +7,10 @@
   'use strict';
 
   const CADENCE_ADMIN_URL = 'https://cadenceclinical-admin.netlify.app';
-  const LS_STUDIES = 'launch_tmf_studies_v1';
-  const LS_USERS = 'launch_tmf_local_users_v1';
-  const LS_SESSION = 'launch_tmf_local_session_v1';
-  const LS_SIGNATURES = 'launch_tmf_local_part11_sigs_v1';
+  const LS_STUDIES = 'podium_tmf_studies_v1';
+  const LS_USERS = 'podium_tmf_local_users_v1';
+  const LS_SESSION = 'podium_tmf_local_session_v1';
+  const LS_SIGNATURES = 'podium_tmf_local_part11_sigs_v1';
 
   let mode = 'local'; // 'netlify' | 'local'
   let envStatus = { aiConfigured: false };
@@ -245,7 +245,7 @@
     const resp = await fetch(`${CADENCE_ADMIN_URL}/api/public/message`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ ...payload, sourceApp: 'Launch TMF' }),
+      body: JSON.stringify({ ...payload, sourceApp: 'Podium TMF' }),
     });
     if (!resp.ok) throw new Error('Could not send support message right now.');
     return resp.json();

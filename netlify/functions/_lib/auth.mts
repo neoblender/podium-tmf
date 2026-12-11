@@ -13,7 +13,7 @@ export interface TmfUser {
   allowedStudyIds: string[] | null;
 }
 
-const SESSION_COOKIE = "ltmf_session";
+const SESSION_COOKIE = "ptmf_session";
 const SESSION_DAYS = 14;
 let _tablesReady = false;
 

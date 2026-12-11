@@ -1,9 +1,9 @@
 {
-  "name": "launch-tmf",
+  "name": "podium-tmf",
   "version": "1.0.0",
   "private": true,
   "type": "module",
-  "description": "Launch TMF by Cadence Clinical — AI ALCOA+ Document QC, Holding Pen Remediation, DIA & Custom TOC Auto-Filing, Cross-Document DOA/1572/CV/License Reconciliation & 21 CFR Part 11 eTMF",
+  "description": "Podium TMF by Cadence Clinical — AI ALCOA+ Document QC, Holding Pen Remediation, DIA & Custom TOC Auto-Filing, Cross-Document DOA/1572/CV/License Reconciliation & 21 CFR Part 11 eTMF",
   "scripts": {
     "build": "rm -rf public && mkdir -p public && cp index.html styles.css manifest.webmanifest public/ && cp -R js icons public/"
   },
