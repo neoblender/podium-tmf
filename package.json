@@ -1,15 +1,17 @@
 {
   "name": "podium-tmf",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "private": true,
   "type": "module",
-  "description": "Podium TMF by Cadence Clinical — AI ALCOA+ Document QC, Holding Pen Remediation, DIA & Custom TOC Auto-Filing, Cross-Document DOA/1572/CV/License Reconciliation & 21 CFR Part 11 eTMF",
+  "description": "Podium TMF by Cadence Clinical — AI ALCOA+ Document QC, Holding Pen Remediation, DIA & Custom TOC Auto-Filing, Cross-Document DOA/1572/CV/License Reconciliation, Veeva Vault eTMF Connector & Netlify MCP Server",
   "scripts": {
     "build": "rm -rf public && mkdir -p public && cp index.html styles.css manifest.webmanifest public/ && cp -R js icons public/"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "latest",
+    "@modelcontextprotocol/sdk": "latest",
     "@netlify/database": "latest",
-    "@netlify/functions": "^5.2.0"
+    "@netlify/functions": "^5.2.0",
+    "zod": "latest"
   }
 }

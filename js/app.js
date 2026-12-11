@@ -29,6 +29,10 @@
       title: 'Official eTMF Cabinet & Customizable DIA Reference Model TOC',
       sub: 'Browse filed records across Zones 01–11, verify core completeness & expiring credentials, or upload/customize a study-specific TMF Index.',
     },
+    veeva: {
+      title: 'Veeva Vault eTMF Connector & Remote Model Context Protocol (/mcp) Server',
+      sub: 'Auto-file 21 CFR Part 11 approved records into Veeva Vault Clinical (type__v / subtype__v / classification__v), query Vault via VQL, and manage scoped MCP agent keys.',
+    },
     copilot: {
       title: 'Claude Opus 5.5 — Semantic TMF Search & Cross-Document Intelligence',
       sub: 'Search across filed records, staging items, and holding-pen exceptions or ask Claude Opus 5.5 to audit DOA, 1572, CV, and license alignment.',
@@ -61,6 +65,10 @@
     auditActionFilter: 'ALL',
     copilotMessages: [],
     copilotBusy: false,
+    veevaVqlText: '',
+    veevaVqlResults: null,
+    mcpKeys: null,
+    newMcpKeyPlaintext: '',
   };
 
   function esc(v) {
@@ -317,6 +325,9 @@
       document.getElementById('badgeHoldingCount').textContent = String((study.holdingPen || []).length);
       document.getElementById('badgeStagingCount').textContent = String((study.stagingQueue || []).length);
       document.getElementById('badgeCabinetCount').textContent = String((study.filedDocuments || []).length);
+      const veevaSyncedCount = (study.filedDocuments || []).filter((d) => d.veevaVaultSync && d.veevaVaultSync.synced).length;
+      const veevaBadgeEl = document.getElementById('badgeVeevaCount');
+      if (veevaBadgeEl) veevaBadgeEl.textContent = `${veevaSyncedCount}/${(study.filedDocuments || []).length}`;
       document.getElementById('badgeAuditCount').textContent = String((study.auditTrail || []).length);
 
       const matrix = window.TMF_API.computeSiteReconciliationMatrix(study);
@@ -347,6 +358,7 @@
     else if (state.currentView === 'staging') renderStagingQueueView(root, study);
     else if (state.currentView === 'reconcile') renderReconcileView(root, study);
     else if (state.currentView === 'cabinet') renderCabinetView(root, study);
+    else if (state.currentView === 'veeva') renderVeevaMcpView(root, study);
     else if (state.currentView === 'copilot') renderCopilotView(root, study);
     else if (state.currentView === 'audit') renderAuditTrailView(root, study);
   }
@@ -1129,7 +1141,10 @@
             </div>
 
             <div style="background:#f8fafc;border:1px solid var(--border);border-radius:9px;padding:9px 12px;margin-bottom:12px;font-size:12px;color:#334155">
-              <strong>Filing Path:</strong> Zone ${esc(draft.zoneId)} (<em>${esc(draft.zoneName)}</em>) → Section ${esc(draft.sectionId)} (<em>${esc(draft.sectionName)}</em>) → Artifact <strong>${esc(draft.artifactNumber)} ${esc(draft.artifactName)}</strong>
+              <div><strong>Filing Path:</strong> Zone ${esc(draft.zoneId)} (<em>${esc(draft.zoneName)}</em>) → Section ${esc(draft.sectionId)} (<em>${esc(draft.sectionName)}</em>) → Artifact <strong>${esc(draft.artifactNumber)} ${esc(draft.artifactName)}</strong></div>
+              <div style="margin-top:4px;color:#0f766e">
+                <strong>🔌 Veeva Vault eTMF Mapping:</strong> <code>type__v="${esc(draft.zoneName)}"</code> → <code>subtype__v="${esc(draft.sectionName)}"</code> → <code>classification__v="${esc(draft.artifactName)}"</code> · <code>external_id__v="PTMF-${esc(study.code)}-${esc(sel.sha256.slice(0, 16))}"</code>
+              </div>
             </div>
 
             <!-- Standardized File Name -->
@@ -1350,8 +1365,9 @@
           : 'QC Verified & Approved for Official eTMF Filing',
         requireJustification: currentDiffs.length > 0,
         changes: currentDiffs,
-        onSigned: async (sig, reasonNote) => {
-          await finalizeFilingToCabinet(study, sel, draft, currentDiffs, sig, reasonNote);
+        allowVeevaPush: true,
+        onSigned: async (sig, reasonNote, pushToVeeva) => {
+          await finalizeFilingToCabinet(study, sel, draft, currentDiffs, sig, reasonNote, false, pushToVeeva);
         },
       });
     });
@@ -1364,21 +1380,38 @@
         defaultMeaning: 'Batch QC Verified & Approved for Official eTMF Filing',
         requireJustification: false,
         changes: [],
-        onSigned: async (sig) => {
+        allowVeevaPush: true,
+        onSigned: async (sig, _reason, pushToVeeva) => {
           const items = [...queue];
           for (const it of items) {
-            await finalizeFilingToCabinet(study, it, it.proposed, [], sig, '', true);
+            await finalizeFilingToCabinet(study, it, it.proposed, [], sig, '', true, pushToVeeva);
           }
           await persistActiveStudy();
           state.currentView = 'cabinet';
           renderAll();
-          showToast(`✅ Batch filed all ${items.length} documents into the eTMF Cabinet!`);
+          showToast(`✅ Batch filed all ${items.length} documents into the eTMF Cabinet${pushToVeeva ? ' & synced to Veeva Vault' : ''}!`);
         },
       });
     });
   }
 
-  async function finalizeFilingToCabinet(study, stgItem, finalMeta, diffs, sig, reasonNote, skipSaveRender) {
+  function ensureStudyVeevaConfig(study) {
+    if (!study.veevaConfig) {
+      study.veevaConfig = {
+        enabled: true,
+        connectionMode: 'sandbox',
+        vaultDns: 'apexbio-clinical.veevavault.com',
+        apiVersion: 'v25.1',
+        authType: 'user_pass',
+        username: 'svc.podium.tmf@cadenceclinical.com',
+        targetLifecycleState: 'Approved',
+        autoPushOnPart11Sign: true,
+      };
+    }
+    return study.veevaConfig;
+  }
+
+  async function finalizeFilingToCabinet(study, stgItem, finalMeta, diffs, sig, reasonNote, skipSaveRender, pushToVeeva) {
     study.stagingQueue = study.stagingQueue.filter((s) => s.id !== stgItem.id);
     const filedRecord = {
       id: 'tmf-doc-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 5),
@@ -1438,11 +1471,38 @@
       changes: diffs,
     });
 
+    if (pushToVeeva) {
+      try {
+        const vCfg = ensureStudyVeevaConfig(study);
+        const vRes = await window.TMF_API.pushDocumentsToVeeva(study.code, [filedRecord], vCfg, 'auto_part11');
+        if (vRes && Array.isArray(vRes.receipts) && vRes.receipts[0]) {
+          filedRecord.veevaVaultSync = vRes.receipts[0].receipt;
+          appendAuditEvent(study, {
+            actorName: sig.printedName,
+            actorEmail: sig.email,
+            actorRole: 'Veeva Vault Auto-Filing Connector',
+            action: 'VEEVA_VAULT_FILED',
+            targetName: filedRecord.canonicalFileName,
+            artifactNumber: filedRecord.artifactNumber,
+            summary: `Synchronized Part 11 approved record to Veeva Vault (${filedRecord.veevaVaultSync.vaultDns} · ${filedRecord.veevaVaultSync.vaultDocumentNumber} · state="${filedRecord.veevaVaultSync.lifecycleState}").`,
+            sha256: filedRecord.sha256,
+            signatureMeaning: 'Auto-Pushed Approved Record to Veeva Vault eTMF',
+          });
+        }
+      } catch (vErr) {
+        showToast(`Filed in Podium TMF, but Veeva push deferred: ${vErr.message}`, 'warning');
+      }
+    }
+
     if (!skipSaveRender) {
       state.stagingDraft = null;
       await persistActiveStudy();
       renderAll();
-      showToast(`🔏 Filed "${filedRecord.canonicalFileName}" into eTMF Zone ${filedRecord.zoneId} (${filedRecord.artifactNumber})!`);
+      showToast(
+        filedRecord.veevaVaultSync
+          ? `🔏 Filed "${filedRecord.canonicalFileName}" & synced to Veeva Vault (${filedRecord.veevaVaultSync.vaultDocumentNumber})!`
+          : `🔏 Filed "${filedRecord.canonicalFileName}" into eTMF Zone ${filedRecord.zoneId} (${filedRecord.artifactNumber})!`
+      );
     }
   }
 
@@ -1450,8 +1510,10 @@
   // 21 CFR PART 11 ELECTRONIC SIGNATURE MODAL
   // ==========================================================================
 
-  function openPart11SignatureModal({ title, subtitle, docSha256, defaultMeaning, requireJustification, changes, onSigned }) {
+  function openPart11SignatureModal({ title, subtitle, docSha256, defaultMeaning, requireJustification, changes, allowVeevaPush, onSigned }) {
     const u = state.user || { email: 'admin@cadenceclinical.com', firstName: 'David', lastName: 'Nader', functionalTitle: 'Head of TMF Operations' };
+    const activeStudy = getActiveStudy();
+    const vCfg = activeStudy ? ensureStudyVeevaConfig(activeStudy) : null;
     openModal(`
       <div class="modal-header">
         <h3>${esc(title)}</h3>
@@ -1489,6 +1551,13 @@
           <label class="field">
             <span>Mandatory Reason for Change / QA Justification (21 CFR §11.10(e)) *</span>
             <input type="text" id="p11Reason" required placeholder="e.g., Corrected sub-artifact classification / QA verified primary source renewal" />
+          </label>
+        ` : ''}
+
+        ${allowVeevaPush && vCfg ? `
+          <label style="display:flex;align-items:center;gap:9px;background:#f0fdfa;border:1px solid #99f6e4;border-radius:9px;padding:10px 12px;margin-bottom:12px;cursor:pointer;font-size:12.3px;color:#0f766e">
+            <input type="checkbox" id="p11PushVeevaCb" ${vCfg.autoPushOnPart11Sign !== false ? 'checked' : ''} />
+            <span><strong>🔌 Also file directly into Veeva Vault eTMF</strong> (<code>${esc(vCfg.vaultDns)}</code> · <code>/api/${esc(vCfg.apiVersion || 'v25.1')}/objects/documents</code> · Lifecycle: <strong>${esc(vCfg.targetLifecycleState || 'Approved')}</strong>)</span>
           </label>
         ` : ''}
 
@@ -1538,8 +1607,10 @@
           signatureMeaning: meaning,
           signerRole: u.functionalTitle || u.role || 'TMF Specialist',
         });
+        const pushVeevaCb = document.getElementById('p11PushVeevaCb');
+        const shouldPushVeeva = Boolean(pushVeevaCb && pushVeevaCb.checked);
         closeModal();
-        await onSigned(res.signature, reason);
+        await onSigned(res.signature, reason, shouldPushVeeva);
       } catch (err) {
         errEl.textContent = err.message || 'Signature re-authentication failed.';
         errEl.classList.remove('hidden');
@@ -1956,6 +2027,9 @@
                         </td>
                         <td>
                           <span class="badge badge-emerald">🔏 Part 11 Signed</span>
+                          ${d.veevaVaultSync && d.veevaVaultSync.synced
+                            ? `<div style="margin-top:4px"><span class="badge badge-blue badge-mono" title="Synced to ${esc(d.veevaVaultSync.vaultDns)}">🔌 ${esc(d.veevaVaultSync.vaultDocumentNumber)}</span></div>`
+                            : `<div style="margin-top:4px"><span class="badge badge-slate">Veeva: Pending Sync</span></div>`}
                           <div style="font-size:11px;color:#64748b;margin-top:3px">${esc((d.part11Signature && d.part11Signature.printedName) || d.filedBy)}</div>
                         </td>
                       </tr>
@@ -2032,6 +2106,24 @@
           <strong>Document Description:</strong> ${esc(doc.description)}
         </div>
 
+        ${doc.veevaVaultSync && doc.veevaVaultSync.synced ? `
+          <div style="background:#eff6ff;border:1px solid #bfdbfe;border-radius:10px;padding:11px 14px;margin-bottom:12px;font-size:12px;color:#1e3a8a">
+            <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;margin-bottom:4px">
+              <strong>🔌 Filed in Veeva Vault eTMF (${esc(doc.veevaVaultSync.vaultDocumentNumber)})</strong>
+              <span class="badge badge-blue">${esc(doc.veevaVaultSync.vaultDns)} · ${esc(doc.veevaVaultSync.lifecycleState)}</span>
+            </div>
+            <div>
+              <strong>Veeva Taxonomy:</strong> <code>${esc(doc.veevaVaultSync.mappedFields.type__v)}</code> &gt; <code>${esc(doc.veevaVaultSync.mappedFields.subtype__v)}</code> &gt; <code>${esc(doc.veevaVaultSync.mappedFields.classification__v)}</code><br/>
+              <strong>Idempotent External ID:</strong> <code>${esc(doc.veevaVaultSync.externalId)}</code> · <strong>Synced:</strong> ${esc(doc.veevaVaultSync.syncedAtUtc)}
+            </div>
+          </div>
+        ` : `
+          <div style="background:#f8fafc;border:1px solid var(--border);border-radius:10px;padding:10px 14px;margin-bottom:12px;display:flex;justify-content:space-between;align-items:center;gap:10px">
+            <span style="font-size:12px;color:#475569">🔌 Not yet pushed to Veeva Vault eTMF (<code>${esc(ensureStudyVeevaConfig(study).vaultDns)}</code>).</span>
+            <button type="button" id="btnModalPushVeevaNow" class="btn btn-primary btn-sm">🔌 Push to Veeva Vault Now</button>
+          </div>
+        `}
+
         ${Array.isArray(doc.amendments) && doc.amendments.length > 0 ? `
           <div style="background:#fffbeb;border:1px solid #fde68a;border-radius:9px;padding:10px 12px;margin-bottom:12px;font-size:12px">
             <strong>✎ Human Metadata Amendments Prior to Filing${doc.amendmentReason ? ` (Reason: "${esc(doc.amendmentReason)}")` : ''}:</strong>
@@ -2048,6 +2140,480 @@
     `);
     document.getElementById('btnCloseFiledModal').onclick = closeModal;
     document.getElementById('btnDoneFiledModal').onclick = closeModal;
+    const pushBtn = document.getElementById('btnModalPushVeevaNow');
+    if (pushBtn) {
+      pushBtn.onclick = async () => {
+        pushBtn.disabled = true;
+        pushBtn.textContent = 'Pushing to Veeva...';
+        try {
+          const vCfg = ensureStudyVeevaConfig(study);
+          const vRes = await window.TMF_API.pushDocumentsToVeeva(study.code, [doc], vCfg, 'ui');
+          if (vRes && vRes.receipts && vRes.receipts[0]) {
+            doc.veevaVaultSync = vRes.receipts[0].receipt;
+            appendAuditEvent(study, {
+              action: 'VEEVA_VAULT_FILED',
+              targetName: doc.canonicalFileName,
+              artifactNumber: doc.artifactNumber,
+              summary: `Pushed approved record to Veeva Vault (${doc.veevaVaultSync.vaultDns} · ${doc.veevaVaultSync.vaultDocumentNumber}).`,
+              sha256: doc.sha256,
+              signatureMeaning: 'Synchronized Approved Record to Veeva Vault eTMF',
+            });
+            await persistActiveStudy();
+            renderSidebarAndHeader();
+            openFiledRecordModal(study, doc);
+            showToast(`🔌 Filed to Veeva Vault as ${doc.veevaVaultSync.vaultDocumentNumber}!`);
+          }
+        } catch (err) {
+          showToast(err.message || 'Veeva push failed.', 'error');
+          pushBtn.disabled = false;
+          pushBtn.textContent = '🔌 Push to Veeva Vault Now';
+        }
+      };
+    }
+  }
+
+  // ==========================================================================
+  // VIEW 5B: VEEVA VAULT eTMF CONNECTOR & REMOTE MCP SERVER (/mcp)
+  // ==========================================================================
+
+  function renderVeevaMcpView(root, study) {
+    const vCfg = ensureStudyVeevaConfig(study);
+    const filed = study.filedDocuments || [];
+    const syncedDocs = filed.filter((d) => d.veevaVaultSync && d.veevaVaultSync.synced);
+    const unsyncedDocs = filed.filter((d) => !d.veevaVaultSync || !d.veevaVaultSync.synced);
+    const mcpEndpointUrl = window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1'
+      ? 'https://podium-tmf.netlify.app/mcp'
+      : `${window.location.origin}/mcp`;
+
+    if (!state.veevaVqlText) {
+      state.veevaVqlText = `SELECT id, document_number__v, name__v, type__v, classification__v, site__v, status__v, expiration_date__c FROM documents WHERE study__v = '${study.code}'`;
+    }
+    if (state.mcpKeys === null) {
+      state.mcpKeys = [];
+      window.TMF_API.listMcpKeys().then((res) => {
+        state.mcpKeys = res.keys || [];
+        if (state.currentView === 'veeva') renderVeevaMcpView(root, study);
+      }).catch(() => {});
+    }
+
+    const mcpToolsCatalog = [
+      { name: 'podium_list_studies_and_queues', access: 'Read-Only', desc: 'Lists studies with Filed Cabinet, Ready Staging, Holding Pen, and Veeva Vault sync counts.' },
+      { name: 'podium_list_filed_documents', access: 'Read-Only', desc: 'Lists ALCOA+ passed, Part 11 signed documents (filterable by site or unsynced Veeva delta).' },
+      { name: 'veeva_map_dia_to_vault_taxonomy', access: 'Read-Only', desc: 'Maps DIA Reference Model Artifact # to Veeva type__v, subtype__v, classification__v, & external_id__v.' },
+      { name: 'veeva_vql_query_documents', access: 'Read-Only VQL', desc: 'Executes VQL SELECT queries against connected Veeva Vault eTMF documents & metadata.' },
+      { name: 'veeva_file_approved_document', access: 'GxP-Gated Write', desc: 'Files a Part 11 signed document to Veeva Vault POST /objects/documents (blocks Holding Pen / unsigned items).' },
+      { name: 'veeva_sync_all_unfiled_approved_documents', access: 'GxP-Gated Batch', desc: 'Idempotently pushes all Part 11 approved records not yet synced to Veeva Vault.' },
+    ];
+
+    root.innerHTML = `
+      <div class="kpi-row">
+        <div class="kpi-card accent-emerald">
+          <div class="kpi-label">Synced to Veeva Vault</div>
+          <div class="kpi-val">${syncedDocs.length} / ${filed.length}</div>
+          <div class="kpi-sub">${unsyncedDocs.length === 0 ? '100% of approved eTMF in sync' : `${unsyncedDocs.length} approved record(s) ready to push`}</div>
+        </div>
+        <div class="kpi-card accent-teal">
+          <div class="kpi-label">Connected Vault Tenant</div>
+          <div class="kpi-val" style="font-size:15px;margin:8px 0 4px;word-break:break-all">${esc(vCfg.vaultDns)}</div>
+          <div class="kpi-sub">API ${esc(vCfg.apiVersion)} · ${vCfg.connectionMode === 'live' ? '🟢 Live REST API' : '🧪 Validated Sandbox Simulator'}</div>
+        </div>
+        <div class="kpi-card accent-rose">
+          <div class="kpi-label">GxP Holding Pen Guardrail</div>
+          <div class="kpi-val">${(study.holdingPen || []).length} Blocked</div>
+          <div class="kpi-sub">Quarantined items strictly blocked from Vault</div>
+        </div>
+        <div class="kpi-card accent-indigo">
+          <div class="kpi-label">Remote MCP Server (/mcp)</div>
+          <div class="kpi-val">6 Tools</div>
+          <div class="kpi-sub">Streamable HTTP · Rate-Limited &amp; Hashed Bearer Auth</div>
+        </div>
+      </div>
+
+      <div class="grid-2">
+        <!-- Veeva Vault Connection Settings -->
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2 class="card-title">🔌 Veeva Vault Clinical (eTMF) Connection</h2>
+              <p class="card-sub">Configure target Vault DNS, REST API version, lifecycle state, and automatic filing on 21 CFR Part 11 approval.</p>
+            </div>
+            <span class="badge ${vCfg.connectionMode === 'live' ? 'badge-emerald' : 'badge-blue'}">${vCfg.connectionMode === 'live' ? 'Live Vault API' : 'Sandbox Simulator'}</span>
+          </div>
+          <div class="card-body">
+            <div class="grid-2">
+              <label class="field">
+                <span>Connection Mode</span>
+                <select id="vvModeSelect">
+                  <option value="sandbox" ${vCfg.connectionMode !== 'live' ? 'selected' : ''}>🧪 Validated Sandbox Simulator (Instant Test)</option>
+                  <option value="live" ${vCfg.connectionMode === 'live' ? 'selected' : ''}>🟢 Live Veeva Vault REST API (/api/v25.1)</option>
+                </select>
+              </label>
+              <label class="field">
+                <span>Vault REST API Version</span>
+                <select id="vvApiVer">
+                  <option value="v25.1" ${vCfg.apiVersion === 'v25.1' ? 'selected' : ''}>v25.1 (Latest)</option>
+                  <option value="v24.3" ${vCfg.apiVersion === 'v24.3' ? 'selected' : ''}>v24.3</option>
+                  <option value="v24.1" ${vCfg.apiVersion === 'v24.1' ? 'selected' : ''}>v24.1</option>
+                </select>
+              </label>
+            </div>
+
+            <label class="field">
+              <span>Veeva Vault Subdomain / DNS *</span>
+              <input type="text" id="vvDnsInput" value="${esc(vCfg.vaultDns)}" placeholder="e.g., sponsor-clinical.veevavault.com" />
+            </label>
+
+            <div class="grid-2">
+              <label class="field">
+                <span>Authentication Method</span>
+                <select id="vvAuthType">
+                  <option value="user_pass" ${vCfg.authType !== 'session' ? 'selected' : ''}>Vault Service Username + Password</option>
+                  <option value="session" ${vCfg.authType === 'session' ? 'selected' : ''}>OAuth 2.0 / Vault Session ID</option>
+                </select>
+              </label>
+              <label class="field">
+                <span>Target Vault Lifecycle State</span>
+                <select id="vvLifecycleState">
+                  <option value="Approved" ${vCfg.targetLifecycleState === 'Approved' ? 'selected' : ''}>Approved</option>
+                  <option value="Ready for Publishing" ${vCfg.targetLifecycleState === 'Ready for Publishing' ? 'selected' : ''}>Ready for Publishing</option>
+                  <option value="Final" ${vCfg.targetLifecycleState === 'Final' ? 'selected' : ''}>Final</option>
+                </select>
+              </label>
+            </div>
+
+            <div class="grid-2">
+              <label class="field">
+                <span>Service Account Username</span>
+                <input type="text" id="vvUsername" value="${esc(vCfg.username || '')}" placeholder="svc.podium.tmf@sponsor.com" />
+              </label>
+              <label class="field">
+                <span>Password / Session Token (or Netlify Env Var)</span>
+                <input type="password" id="vvSecretInput" placeholder="Uses VEEVA_VAULT_PASSWORD env var if blank" />
+              </label>
+            </div>
+
+            <label style="display:flex;align-items:center;gap:8px;margin:6px 0 14px;cursor:pointer;font-size:12.5px">
+              <input type="checkbox" id="vvAutoPushCb" ${vCfg.autoPushOnPart11Sign !== false ? 'checked' : ''} />
+              <span><strong>Auto-file directly to Veeva Vault eTMF</strong> whenever a document is 21 CFR Part 11 signed in <em>Ready to Be Processed</em></span>
+            </label>
+
+            <div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap">
+              <button type="button" id="btnTestVeevaConn" class="btn btn-outline">🔌 Test Veeva Vault Handshake</button>
+              <button type="button" id="btnSaveVeevaCfg" class="btn btn-primary">💾 Save Vault Configuration</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Remote MCP Server (/mcp) & Scoped API Keys -->
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2 class="card-title">🤖 Remote Model Context Protocol Server (<code>/mcp</code>)</h2>
+              <p class="card-sub">Connect Claude Desktop, Claude Code, Cursor, or Antigravity to query Podium TMF &amp; file approved records into Veeva Vault.</p>
+            </div>
+            <span class="badge badge-indigo">Streamable HTTP</span>
+          </div>
+          <div class="card-body">
+            <div style="background:#0f172a;color:#e2e8f0;padding:11px 14px;border-radius:10px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11.8px;margin-bottom:12px">
+              <div style="color:#7fe7d0;font-weight:700;margin-bottom:4px"># Claude Code / Streamable HTTP MCP Registration</div>
+              claude mcp add --transport http podium-tmf-veeva ${esc(mcpEndpointUrl)} --header "Authorization: Bearer &lt;YOUR_MCP_KEY&gt;"
+            </div>
+
+            ${state.newMcpKeyPlaintext ? `
+              <div style="background:#ecfdf5;border:1.5px solid #10b981;border-radius:10px;padding:11px 14px;margin-bottom:12px">
+                <strong style="color:#065f46;font-size:12.5px">🔑 New Scoped MCP Bearer Key Minted (Copy Now — Only SHA-256 Hash Stored!):</strong>
+                <div style="display:flex;gap:8px;margin-top:6px">
+                  <input type="text" readonly value="${esc(state.newMcpKeyPlaintext)}" id="mintedMcpKeyBox" style="flex:1;font-family:monospace;font-size:12px;padding:6px 9px;border-radius:6px;border:1px solid #6ee7b7;background:#fff" />
+                  <button type="button" id="btnCopyMintedMcpKey" class="btn btn-emerald btn-sm">📋 Copy Key</button>
+                </div>
+              </div>
+            ` : ''}
+
+            <div style="display:flex;gap:8px;margin-bottom:12px">
+              <input type="text" id="newMcpKeyLabel" placeholder="Client label (e.g., Claude Desktop TMF Agent)" style="flex:1;padding:7px 10px;border:1px solid #cbd5e1;border-radius:8px;font-size:12.5px" />
+              <button type="button" id="btnMintMcpKey" class="btn btn-primary btn-sm">+ Mint Scoped MCP Key</button>
+            </div>
+
+            <div style="max-height:150px;overflow-y:auto;border:1px solid var(--border);border-radius:8px;margin-bottom:12px">
+              <table class="data-table">
+                <thead><tr><th>Active MCP Key Label</th><th>Prefix</th><th>Created By</th><th></th></tr></thead>
+                <tbody>
+                  ${(state.mcpKeys || []).length === 0
+                    ? `<tr><td colspan="4" style="text-align:center;color:#64748b;padding:12px">No active MCP keys yet — mint one above (or set <code>MCP_BEARER_TOKEN</code> in Netlify env).</td></tr>`
+                    : (state.mcpKeys || []).map((k) => `
+                      <tr>
+                        <td><strong>${esc(k.label)}</strong></td>
+                        <td><code>${esc(k.key_prefix)}</code></td>
+                        <td style="font-size:11.5px;color:#64748b">${esc(k.created_by)}</td>
+                        <td><button type="button" class="btn btn-rose-soft btn-sm" data-revoke-mcp="${esc(k.id)}">Revoke</button></td>
+                      </tr>
+                    `).join('')}
+                </tbody>
+              </table>
+            </div>
+
+            <details>
+              <summary style="cursor:pointer;font-weight:700;font-size:12.2px;color:#334155">🧰 Inspect All 6 Exposed MCP Tools &amp; GxP Safety Guardrails</summary>
+              <div style="margin-top:8px;display:flex;flex-direction:column;gap:5px">
+                ${mcpToolsCatalog.map((t) => `
+                  <div style="background:#f8fafc;border:1px solid var(--border);border-radius:7px;padding:7px 10px;font-size:11.8px">
+                    <code><strong>${esc(t.name)}</strong></code> <span class="badge ${t.access.includes('Write') || t.access.includes('Batch') ? 'badge-emerald' : 'badge-slate'}">${esc(t.access)}</span>
+                    <div style="color:#475569;margin-top:2px">${esc(t.desc)}</div>
+                  </div>
+                `).join('')}
+              </div>
+            </details>
+          </div>
+        </div>
+      </div>
+
+      <!-- DIA -> Veeva Vault Filing Ledger -->
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <h2 class="card-title">📤 DIA-to-Veeva Vault eTMF Filing Ledger (${syncedDocs.length} Synced · ${unsyncedDocs.length} Pending Push)</h2>
+            <p class="card-sub">Every Part 11 signed document maps deterministically to Veeva Clinical <code>type__v &gt; subtype__v &gt; classification__v</code> with SHA-256 idempotency (<code>external_id__v</code>).</p>
+          </div>
+          ${unsyncedDocs.length > 0 ? `
+            <button type="button" id="btnBatchPushVeeva" class="btn btn-emerald">⚡ Sync All ${unsyncedDocs.length} Pending Approved Docs to Veeva Vault</button>
+          ` : `<span class="badge badge-emerald">✓ All Part 11 Approved Docs Synced to Veeva Vault</span>`}
+        </div>
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>DIA Artifact #</th>
+                <th>Podium TMF Canonical Record</th>
+                <th>Mapped Veeva Vault Hierarchy (<code>type__v &gt; subtype__v &gt; classification__v</code>)</th>
+                <th>Veeva Document #</th>
+                <th>Action</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${filed.map((d) => {
+                const mapped = window.TMF_REF_MODEL.mapDiaToVeevaHierarchy(d, study.code);
+                const sync = d.veevaVaultSync;
+                return `
+                  <tr>
+                    <td><span class="badge badge-indigo badge-mono">${esc(d.artifactNumber)}</span></td>
+                    <td>
+                      <strong style="font-family:monospace;font-size:12px">${esc(d.canonicalFileName)}</strong>
+                      <div style="font-size:11px;color:#64748b"><code>${esc(mapped.external_id__v)}</code>${d.siteNumber ? ` · Site ${esc(d.siteNumber)}` : ''}</div>
+                    </td>
+                    <td style="font-size:12px">
+                      <strong>${esc(mapped.type__v)}</strong> &rsaquo; ${esc(mapped.subtype__v)} &rsaquo; <span style="color:#0f766e;font-weight:700">${esc(mapped.classification__v)}</span>
+                    </td>
+                    <td>
+                      ${sync && sync.synced
+                        ? `<span class="badge badge-emerald badge-mono">✓ ${esc(sync.vaultDocumentNumber)}</span><div style="font-size:10.8px;color:#64748b;margin-top:2px">${esc(sync.lifecycleState)}</div>`
+                        : `<span class="badge badge-amber">⏳ Pending Vault Push</span>`}
+                    </td>
+                    <td>
+                      ${sync && sync.synced
+                        ? `<button type="button" class="btn btn-outline btn-sm" data-view-veeva-doc="${esc(d.id)}">Inspect</button>`
+                        : `<button type="button" class="btn btn-primary btn-sm" data-push-single-veeva="${esc(d.id)}">🔌 Push to Veeva</button>`}
+                    </td>
+                  </tr>
+                `;
+              }).join('')}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- Interactive Veeva VQL Explorer -->
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <h2 class="card-title">🔎 Veeva VQL (Vault Query Language) Live Explorer</h2>
+            <p class="card-sub">Test the exact read-only VQL queries used by Claude Opus 5.5 and the <code>veeva_vql_query_documents</code> MCP tool.</p>
+          </div>
+          <div style="display:flex;gap:6px;flex-wrap:wrap">
+            <button type="button" class="btn btn-indigo-soft btn-sm" data-vql-preset="SELECT id, document_number__v, name__v, type__v, classification__v, site__v, status__v, expiration_date__c FROM documents WHERE study__v = '${esc(study.code)}'">All Study Docs</button>
+            <button type="button" class="btn btn-indigo-soft btn-sm" data-vql-preset="SELECT id, document_number__v, name__v, classification__v, site__v, status__v FROM documents WHERE study__v = '${esc(study.code)}' AND site__v = '104'">Site 104 Docs</button>
+            <button type="button" class="btn btn-indigo-soft btn-sm" data-vql-preset="SELECT id, document_number__v, name__v, classification__v, site__v, expiration_date__c FROM documents WHERE study__v = '${esc(study.code)}' AND expiration_date__c != ''">Expiring Credentials</button>
+          </div>
+        </div>
+        <div class="card-body">
+          <div style="display:flex;gap:10px;margin-bottom:12px">
+            <input type="text" id="vqlQueryInput" value="${esc(state.veevaVqlText)}" style="flex:1;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12.2px;padding:9px 12px;border:1px solid #cbd5e1;border-radius:8px;background:#0f172a;color:#7fe7d0" />
+            <button type="button" id="btnExecuteVql" class="btn btn-primary">▶ Execute VQL</button>
+          </div>
+
+          ${state.veevaVqlResults ? `
+            <div style="font-size:12px;color:#475569;margin-bottom:8px">Returned <strong>${state.veevaVqlResults.rowCount}</strong> Vault document row(s) (${esc(state.veevaVqlResults.mode)}):</div>
+            <div class="table-wrap" style="max-height:260px;overflow-y:auto">
+              <table class="data-table">
+                <thead>
+                  <tr><th>Vault Doc #</th><th>name__v</th><th>type__v / classification__v</th><th>site__v</th><th>status__v</th><th>expiration_date__c</th></tr>
+                </thead>
+                <tbody>
+                  ${(state.veevaVqlResults.data || []).map((r) => `
+                    <tr>
+                      <td><code style="font-weight:700;color:#1d4ed8">${esc(r.document_number__v)}</code></td>
+                      <td style="font-family:monospace;font-size:11.8px">${esc(r.name__v)}</td>
+                      <td>${esc(r.type__v)} &rsaquo; <strong>${esc(r.classification__v)}</strong></td>
+                      <td>${esc(r.site__v || '—')}</td>
+                      <td><span class="badge badge-emerald">${esc(r.status__v)}</span></td>
+                      <td>${esc(r.expiration_date__c || '—')}</td>
+                    </tr>
+                  `).join('')}
+                </tbody>
+              </table>
+            </div>
+          ` : ''}
+        </div>
+      </div>
+    `;
+
+    const readVeevaForm = () => ({
+      enabled: true,
+      connectionMode: document.getElementById('vvModeSelect').value,
+      apiVersion: document.getElementById('vvApiVer').value,
+      vaultDns: document.getElementById('vvDnsInput').value.trim() || 'apexbio-clinical.veevavault.com',
+      authType: document.getElementById('vvAuthType').value,
+      targetLifecycleState: document.getElementById('vvLifecycleState').value,
+      username: document.getElementById('vvUsername').value.trim(),
+      autoPushOnPart11Sign: document.getElementById('vvAutoPushCb').checked,
+    });
+
+    document.getElementById('btnSaveVeevaCfg')?.addEventListener('click', async () => {
+      study.veevaConfig = readVeevaForm();
+      appendAuditEvent(study, {
+        action: 'VEEVA_CONFIG_UPDATED',
+        targetName: study.veevaConfig.vaultDns,
+        summary: `Updated Veeva Vault connector (${study.veevaConfig.vaultDns}, mode=${study.veevaConfig.connectionMode}, autoPush=${study.veevaConfig.autoPushOnPart11Sign}).`,
+      });
+      await persistActiveStudy();
+      renderAll();
+      showToast(`Saved Veeva Vault settings (${study.veevaConfig.vaultDns}).`);
+    });
+
+    document.getElementById('btnTestVeevaConn')?.addEventListener('click', async () => {
+      const cfg = readVeevaForm();
+      const secret = document.getElementById('vvSecretInput').value;
+      try {
+        const res = await window.TMF_API.testVeevaConnection(cfg, secret);
+        showToast(`✅ ${res.message}`);
+      } catch (err) {
+        showToast(err.message || 'Veeva Vault handshake failed.', 'error');
+      }
+    });
+
+    document.getElementById('btnMintMcpKey')?.addEventListener('click', async () => {
+      const lbl = document.getElementById('newMcpKeyLabel').value.trim() || 'Claude / Antigravity MCP Client';
+      try {
+        const res = await window.TMF_API.mintMcpKey(lbl);
+        state.newMcpKeyPlaintext = res.rawKeyOnce;
+        const listed = await window.TMF_API.listMcpKeys();
+        state.mcpKeys = listed.keys || [];
+        appendAuditEvent(study, {
+          action: 'MCP_API_KEY_MINTED',
+          targetName: lbl,
+          summary: `Minted scoped SHA-256 hashed MCP Bearer Key "${lbl}" (${res.keyMeta.key_prefix}).`,
+        });
+        await persistActiveStudy();
+        renderVeevaMcpView(root, study);
+        showToast('🔑 Scoped MCP Bearer Key minted! Copy it now.');
+      } catch (err) {
+        showToast(err.message || 'Could not mint MCP key.', 'error');
+      }
+    });
+
+    document.getElementById('btnCopyMintedMcpKey')?.addEventListener('click', async () => {
+      try {
+        await navigator.clipboard.writeText(state.newMcpKeyPlaintext);
+        showToast('Copied MCP Bearer Key to clipboard!');
+      } catch (_e) {
+        document.getElementById('mintedMcpKeyBox')?.select();
+      }
+    });
+
+    root.querySelectorAll('[data-revoke-mcp]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        await window.TMF_API.revokeMcpKey(btn.dataset.revokeMcp);
+        const listed = await window.TMF_API.listMcpKeys();
+        state.mcpKeys = listed.keys || [];
+        renderVeevaMcpView(root, study);
+        showToast('Revoked MCP API key.', 'warning');
+      });
+    });
+
+    root.querySelectorAll('[data-push-single-veeva]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const doc = filed.find((d) => d.id === btn.dataset.pushSingleVeeva);
+        if (!doc) return;
+        const secret = document.getElementById('vvSecretInput')?.value || '';
+        try {
+          const res = await window.TMF_API.pushDocumentsToVeeva(study.code, [doc], vCfg, 'ui', secret);
+          if (res.receipts && res.receipts[0]) {
+            doc.veevaVaultSync = res.receipts[0].receipt;
+            appendAuditEvent(study, {
+              action: 'VEEVA_VAULT_FILED',
+              targetName: doc.canonicalFileName,
+              artifactNumber: doc.artifactNumber,
+              summary: `Filed Part 11 approved record to Veeva Vault (${doc.veevaVaultSync.vaultDns} · ${doc.veevaVaultSync.vaultDocumentNumber}).`,
+              sha256: doc.sha256,
+              signatureMeaning: 'Synchronized Approved Record to Veeva Vault eTMF',
+            });
+            await persistActiveStudy();
+            renderAll();
+            showToast(`🔌 Synced "${doc.canonicalFileName}" → ${doc.veevaVaultSync.vaultDocumentNumber}!`);
+          }
+        } catch (err) {
+          showToast(err.message || 'Veeva push failed.', 'error');
+        }
+      });
+    });
+
+    document.getElementById('btnBatchPushVeeva')?.addEventListener('click', async () => {
+      const secret = document.getElementById('vvSecretInput')?.value || '';
+      try {
+        const res = await window.TMF_API.pushDocumentsToVeeva(study.code, unsyncedDocs, vCfg, 'ui', secret);
+        const mapById = new Map((res.receipts || []).map((r) => [r.documentId, r.receipt]));
+        unsyncedDocs.forEach((d) => {
+          if (mapById.has(d.id)) d.veevaVaultSync = mapById.get(d.id);
+        });
+        appendAuditEvent(study, {
+          action: 'VEEVA_VAULT_BATCH_SYNC',
+          targetName: `${study.code} (${mapById.size} records)`,
+          artifactNumber: 'BATCH',
+          summary: `Batch-filed ${mapById.size} Part 11 approved records into Veeva Vault (${vCfg.vaultDns}).`,
+          signatureMeaning: 'Batch Synchronized Approved eTMF Records to Veeva Vault',
+        });
+        await persistActiveStudy();
+        renderAll();
+        showToast(`✅ Synced all ${mapById.size} approved records to Veeva Vault (${vCfg.vaultDns})!`);
+      } catch (err) {
+        showToast(err.message || 'Batch Veeva sync failed.', 'error');
+      }
+    });
+
+    root.querySelectorAll('[data-view-veeva-doc]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const doc = filed.find((d) => d.id === btn.dataset.viewVeevaDoc);
+        if (doc) openFiledRecordModal(study, doc);
+      });
+    });
+
+    root.querySelectorAll('[data-vql-preset]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        state.veevaVqlText = btn.dataset.vqlPreset;
+        state.veevaVqlResults = await window.TMF_API.runVeevaVql(state.veevaVqlText, study, vCfg);
+        renderVeevaMcpView(root, study);
+      });
+    });
+
+    document.getElementById('btnExecuteVql')?.addEventListener('click', async () => {
+      state.veevaVqlText = document.getElementById('vqlQueryInput').value.trim();
+      const secret = document.getElementById('vvSecretInput')?.value || '';
+      try {
+        state.veevaVqlResults = await window.TMF_API.runVeevaVql(state.veevaVqlText, study, vCfg, secret);
+        renderVeevaMcpView(root, study);
+      } catch (err) {
+        showToast(err.message || 'VQL query error.', 'error');
+      }
+    });
   }
 
   // ==========================================================================

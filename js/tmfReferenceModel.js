@@ -336,6 +336,40 @@
     return parts.filter(Boolean).join('_') + '.' + ext;
   }
 
+  // Maps any DIA / Custom TMF Artifact + Record Metadata into Veeva Vault Clinical (eTMF) 3-Tier Document Hierarchy
+  function mapDiaToVeevaHierarchy(docOrMeta, studyCode) {
+    const zoneId = String(docOrMeta.zoneId || String(docOrMeta.artifactNumber || '01').split('.')[0] || '01').padStart(2, '0');
+    const zoneLookup = DIA_ZONES.find((z) => z.zoneId === zoneId);
+    const typeV = docOrMeta.zoneName || (zoneLookup ? zoneLookup.zoneName : 'Trial Management');
+    const subtypeV = docOrMeta.sectionName || 'General Documentation';
+    const classificationV = docOrMeta.artifactName || 'Regulatory Document';
+    const rawVer = String(docOrMeta.version || '1.0').replace(/^v/i, '');
+    const verParts = rawVer.split('.');
+    const majorVer = parseInt(verParts[0] || '1', 10) || 1;
+    const minorVer = parseInt(verParts[1] || '0', 10) || 0;
+    const sha = String(docOrMeta.sha256 || '').slice(0, 16) || 'unhashed';
+    const stCode = studyCode || docOrMeta.studyCode || 'STUDY';
+
+    return {
+      type__v: typeV,
+      subtype__v: subtypeV,
+      classification__v: classificationV,
+      lifecycle__v: 'TMF Document Lifecycle',
+      name__v: docOrMeta.canonicalFileName || docOrMeta.originalFileName || 'TMF_Document.pdf',
+      title__v: docOrMeta.description || classificationV,
+      study__v: stCode,
+      study_country__v: docOrMeta.country || (docOrMeta.level === 'Trial' ? '' : ''),
+      site__v: docOrMeta.siteNumber || '',
+      artifact_number__c: docOrMeta.artifactNumber || '',
+      major_version_number__v: majorVer,
+      minor_version_number__v: minorVer,
+      document_date__c: docOrMeta.documentDate || '',
+      expiration_date__c: docOrMeta.expirationDate || '',
+      investigator_or_staff__c: docOrMeta.personName || docOrMeta.piName || '',
+      external_id__v: `PTMF-${stCode}-${sha}`,
+    };
+  }
+
   window.TMF_REF_MODEL = {
     DIA_ZONES,
     DEFAULT_DIA_ARTIFACTS,
@@ -346,5 +380,6 @@
     normalizeTocArtifacts,
     serializeTocToCsv,
     buildCanonicalFileName,
+    mapDiaToVeevaHierarchy,
   };
 })();

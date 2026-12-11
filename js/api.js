@@ -11,6 +11,7 @@
   const LS_USERS = 'podium_tmf_local_users_v1';
   const LS_SESSION = 'podium_tmf_local_session_v1';
   const LS_SIGNATURES = 'podium_tmf_local_part11_sigs_v1';
+  const LS_MCP_KEYS = 'podium_tmf_local_mcp_keys_v1';
 
   let mode = 'local'; // 'netlify' | 'local'
   let envStatus = { aiConfigured: false };
@@ -249,6 +250,152 @@
     });
     if (!resp.ok) throw new Error('Could not send support message right now.');
     return resp.json();
+  }
+
+  // ==========================================================================
+  // VEEVA VAULT eTMF CONNECTOR & MCP KEY MANAGEMENT (CLOUD + LOCAL SANDBOX)
+  // ==========================================================================
+
+  async function testVeevaConnection(config, secret) {
+    if (mode === 'netlify') {
+      return apiFetch('/api/veeva/test', {
+        method: 'POST',
+        body: JSON.stringify({ config, secret: secret || '' }),
+      });
+    }
+    const dns = String((config && config.vaultDns) || 'apexbio-clinical.veevavault.com').replace(/^https?:\/\//i, '').replace(/\/+$/, '');
+    if (config && config.connectionMode === 'live' && !secret) {
+      throw new Error('Local Preview Mode: deploy to Netlify (or switch to Validated Sandbox Simulator) to authenticate live against ' + dns + '.');
+    }
+    return {
+      ok: true,
+      mode: 'sandbox',
+      vaultDns: dns,
+      apiVersion: (config && config.apiVersion) || 'v25.1',
+      message: `Handshake verified against ${dns} (/api/${(config && config.apiVersion) || 'v25.1'}) in Validated Sandbox Simulator Mode.`,
+    };
+  }
+
+  async function pushDocumentsToVeeva(studyCode, documents, config, syncedVia, secret) {
+    if (mode === 'netlify') {
+      return apiFetch('/api/veeva/file', {
+        method: 'POST',
+        body: JSON.stringify({ studyCode, documents, config, syncedVia: syncedVia || 'ui', secret: secret || '' }),
+      });
+    }
+    const ref = window.TMF_REF_MODEL;
+    const dns = String((config && config.vaultDns) || 'apexbio-clinical.veevavault.com').replace(/^https?:\/\//i, '').replace(/\/+$/, '');
+    const apiVer = (config && config.apiVersion) || 'v25.1';
+    const stateV = (config && config.targetLifecycleState) || 'Approved';
+    const receipts = (documents || []).map((doc) => {
+      if (!doc.part11Signature || !doc.sha256) {
+        throw new Error('GxP Guardrail Blocked: Document lacks 21 CFR Part 11 signature or SHA-256 hash.');
+      }
+      const mapped = ref.mapDiaToVeevaHierarchy(doc, studyCode);
+      const numericSeed = (parseInt(String(doc.sha256).slice(0, 6), 16) % 89000) + 10000;
+      const receipt = {
+        synced: true,
+        mode: 'sandbox',
+        vaultDns: dns,
+        apiVersion: apiVer,
+        vaultDocId: numericSeed,
+        vaultDocumentNumber: `VV-ETMF-${String(numericSeed).padStart(6, '0')}`,
+        lifecycleState: stateV,
+        externalId: mapped.external_id__v,
+        syncedAtUtc: new Date().toISOString(),
+        syncedVia: syncedVia || 'ui',
+        mappedFields: { ...mapped, status__v: stateV },
+      };
+      return { documentId: doc.id, receipt };
+    });
+    return { ok: true, receipts };
+  }
+
+  async function runVeevaVql(vql, study, config, secret) {
+    if (!/^\s*select\s+/i.test(String(vql || ''))) {
+      throw new Error('Only read-only VQL SELECT queries are permitted.');
+    }
+    if (mode === 'netlify') {
+      return apiFetch('/api/veeva/vql', {
+        method: 'POST',
+        body: JSON.stringify({ vql, study, config, secret: secret || '' }),
+      });
+    }
+    const ref = window.TMF_REF_MODEL;
+    const siteM = /site__v\s*=\s*'([^']+)'/i.exec(vql);
+    const clsM = /classification__v\s+like\s+'%([^%']+)%'/i.exec(vql);
+    let rows = (study.filedDocuments || []).map((d, i) => {
+      const sync = d.veevaVaultSync;
+      const m = ref.mapDiaToVeevaHierarchy(d, study.code);
+      const docId = sync ? sync.vaultDocId : (14900 + i);
+      return {
+        id: docId,
+        document_number__v: sync ? sync.vaultDocumentNumber : `VV-ETMF-${String(docId).padStart(6, '0')}`,
+        name__v: m.name__v,
+        type__v: m.type__v,
+        subtype__v: m.subtype__v,
+        classification__v: m.classification__v,
+        artifact_number__c: m.artifact_number__c,
+        study__v: m.study__v,
+        site__v: m.site__v || '—',
+        status__v: sync ? sync.lifecycleState : 'Pending Sync',
+        expiration_date__c: m.expiration_date__c || '—',
+        external_id__v: m.external_id__v,
+      };
+    });
+    if (siteM) rows = rows.filter((r) => String(r.site__v) === siteM[1]);
+    if (clsM) rows = rows.filter((r) => String(r.classification__v).toLowerCase().includes(clsM[1].toLowerCase()));
+    if (/expiration_date__c\s*!=\s*(?:null|'')/i.test(vql)) {
+      rows = rows.filter((r) => r.expiration_date__c && r.expiration_date__c !== '—');
+    }
+    return { mode: 'sandbox', vql, rowCount: rows.length, data: rows };
+  }
+
+  async function listMcpKeys() {
+    if (mode === 'netlify') {
+      return apiFetch('/api/veeva/mcp-keys', { method: 'GET' });
+    }
+    const keys = loadLocal(LS_MCP_KEYS, () => [
+      {
+        id: 'mcpk-demo-1',
+        label: 'Claude Desktop / Antigravity TMF Agent',
+        key_prefix: 'ptmf_mcp_8xK2v…',
+        created_by: 'admin@cadenceclinical.com',
+        created_at: '2026-12-10T16:00:00Z',
+      },
+    ]);
+    return { keys, envTokenConfigured: false };
+  }
+
+  async function mintMcpKey(label) {
+    if (mode === 'netlify') {
+      return apiFetch('/api/veeva/mcp-keys', {
+        method: 'POST',
+        body: JSON.stringify({ label }),
+      });
+    }
+    const rand = Array.from(crypto.getRandomValues(new Uint8Array(18))).map((b) => b.toString(16).padStart(2, '0')).join('');
+    const rawKeyOnce = 'ptmf_mcp_' + rand.slice(0, 28);
+    const meta = {
+      id: 'mcpk-' + Date.now().toString(36),
+      label: label || 'Claude / MCP Client',
+      key_prefix: rawKeyOnce.slice(0, 14) + '…',
+      created_by: 'admin@cadenceclinical.com',
+      created_at: new Date().toISOString(),
+    };
+    const keys = loadLocal(LS_MCP_KEYS, () => []);
+    keys.unshift(meta);
+    saveLocal(LS_MCP_KEYS, keys);
+    return { ok: true, rawKeyOnce, keyMeta: meta };
+  }
+
+  async function revokeMcpKey(id) {
+    if (mode === 'netlify') {
+      return apiFetch(`/api/veeva/mcp-keys?id=${encodeURIComponent(id)}`, { method: 'DELETE' });
+    }
+    const keys = loadLocal(LS_MCP_KEYS, () => []).filter((k) => k.id !== id);
+    saveLocal(LS_MCP_KEYS, keys);
+    return { ok: true };
   }
 
   // ==========================================================================
@@ -866,6 +1013,12 @@
     resetDemoStudies,
     executePart11Signature,
     sendSupportMessage,
+    testVeevaConnection,
+    pushDocumentsToVeeva,
+    runVeevaVql,
+    listMcpKeys,
+    mintMcpKey,
+    revokeMcpKey,
     runDeterministicClassifyAndQc,
     computeSiteReconciliationMatrix,
     runDeterministicCopilotAnswer,

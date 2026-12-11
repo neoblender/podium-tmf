@@ -28,6 +28,16 @@
       tocArtifacts: ref.cloneDefaultToc(),
       alcoaChecks: JSON.parse(JSON.stringify(ref.DEFAULT_ALCOA_CHECKS)),
       customRules: ref.createDefaultStudyCustomRules('ONC-301', 'AURORA-3', 'Apex BioTherapeutics'),
+      veevaConfig: {
+        enabled: true,
+        connectionMode: 'sandbox',
+        vaultDns: 'apexbio-clinical.veevavault.com',
+        apiVersion: 'v25.1',
+        authType: 'user_pass',
+        username: 'svc.podium.tmf@apexbiotherapeutics.com',
+        targetLifecycleState: 'Approved',
+        autoPushOnPart11Sign: true,
+      },
 
       // ---------------- FILED eTMF CABINET DOCUMENTS ----------------
       filedDocuments: [
@@ -1473,6 +1483,16 @@
       tocArtifacts: ref.cloneDefaultToc(),
       alcoaChecks: JSON.parse(JSON.stringify(ref.DEFAULT_ALCOA_CHECKS)),
       customRules: ref.createDefaultStudyCustomRules('IMM-204', 'CLARITY-UC', 'Vanguard Immunology Bio'),
+      veevaConfig: {
+        enabled: true,
+        connectionMode: 'sandbox',
+        vaultDns: 'vanguard-clinical.veevavault.com',
+        apiVersion: 'v25.1',
+        authType: 'user_pass',
+        username: 'svc.tmf@vanguardimmuno.com',
+        targetLifecycleState: 'Approved',
+        autoPushOnPart11Sign: true,
+      },
       filedDocuments: [
         {
           id: 'tmf-imm-01',
@@ -1517,6 +1537,25 @@
       holdingPen: [],
       auditTrail: [],
     };
+
+    // Pre-stamp Veeva Vault sync receipts on initial central & Site 104 baseline records so Veeva sync & pending delta are both visible out of the box
+    onc301.filedDocuments.slice(0, 10).forEach((d, idx) => {
+      const mapped = ref.mapDiaToVeevaHierarchy(d, 'ONC-301');
+      const vId = 4910 + idx;
+      d.veevaVaultSync = {
+        synced: true,
+        mode: 'sandbox',
+        vaultDns: 'apexbio-clinical.veevavault.com',
+        apiVersion: 'v25.1',
+        vaultDocId: vId,
+        vaultDocumentNumber: `VV-ETMF-00${vId}`,
+        lifecycleState: 'Approved',
+        externalId: mapped.external_id__v,
+        syncedAtUtc: d.filedAtUtc,
+        syncedVia: 'auto_part11',
+        mappedFields: { ...mapped, status__v: 'Approved' },
+      };
+    });
 
     return [onc301, imm204];
   }
