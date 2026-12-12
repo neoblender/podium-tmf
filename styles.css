@@ -733,6 +733,58 @@ html, body {
 .toast.error { border-left-color: var(--rose-600); }
 .toast.warning { border-left-color: var(--amber-600); }
 
+/* Live Hot-Folder & Cloud Drive Watcher Styles */
+.watch-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  background: #ecfdf5;
+  color: #065f46;
+  border: 1px solid #6ee7b7;
+  border-radius: 999px;
+  padding: 5px 11px;
+  font-size: 11.8px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+.watch-pill:hover { background: #d1fae5; }
+
+.watch-pulse-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #10b981;
+  box-shadow: 0 0 0 0 rgba(16, 185, 129, 0.7);
+  animation: watchPulse 1.8s infinite;
+  display: inline-block;
+}
+@keyframes watchPulse {
+  0% { box-shadow: 0 0 0 0 rgba(16, 185, 129, 0.65); }
+  70% { box-shadow: 0 0 0 7px rgba(16, 185, 129, 0); }
+  100% { box-shadow: 0 0 0 0 rgba(16, 185, 129, 0); }
+}
+
+.hotfolder-panel {
+  border: 1px solid #cbd5e1;
+  border-radius: 12px;
+  padding: 14px 16px;
+  background: #f8fafc;
+}
+.hotfolder-panel.active-watch {
+  border-color: #34d399;
+  background: linear-gradient(180deg, #f0fdf4 0%, #ffffff 100%);
+}
+.watch-activity-feed {
+  max-height: 170px;
+  overflow-y: auto;
+  border: 1px solid #e2e8f0;
+  border-radius: 9px;
+  background: #fff;
+  padding: 8px 11px;
+  font-size: 11.8px;
+}
+
 @media (max-width: 1040px) {
   .app-shell { grid-template-columns: 1fr; }
   .sidebar { position: relative; height: auto; }

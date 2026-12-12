@@ -198,6 +198,10 @@
           <p id="viewSubtitle" class="topbar-sub">Ingest trial or site documents, run configurable ALCOA+ &amp; study-specific checks, and auto-route exceptions vs. QC-passed staging packages.</p>
         </div>
         <div class="topbar-right">
+          <button type="button" id="topbarWatchBadge" class="watch-pill hidden" title="Active Watched Hot-Folder(s) — Click to configure">
+            <span class="watch-pulse-dot"></span>
+            <span id="topbarWatchText">Watching Folder</span>
+          </button>
           <button type="button" id="btnToggleBlinding" class="btn btn-outline btn-sm" title="Toggle Blinded vs Unblinded Clearance Firewall">🔓 Clearance: Unblinded</button>
           <button type="button" id="btnTopExportZip" class="btn btn-outline btn-sm" title="Download full 25-year DIA 11-Zone Regulatory eTMF Archive (.zip) with PDFs & Part 11 Certificates">📦 25-Yr Archive (.zip)</button>
           <button type="button" id="btnTopCustomizeToc" class="btn btn-outline btn-sm">⚙️ Custom TOC</button>
@@ -206,8 +210,9 @@
         </div>
       </header>
 
-      <!-- Global Hidden File Input for Quick Ingest -->
+      <!-- Global Hidden File & Folder Inputs for Quick Ingest -->
       <input type="file" id="globalFileInput" multiple accept=".pdf,.docx,.doc,.txt,.csv,.json,.png,.jpg,.jpeg" class="hidden" />
+      <input type="file" id="globalFolderSnapshotInput" webkitdirectory directory multiple class="hidden" />
 
       <!-- Dynamic Workspace Container -->
       <div id="workspaceRoot" class="workspace-root"></div>
@@ -226,6 +231,7 @@
   <script src="js/sampleTmf.js"></script>
   <script src="js/api.js"></script>
   <script src="js/vaultEngine.js"></script>
+  <script src="js/folderWatcher.js"></script>
   <script src="js/app.js"></script>
 </body>
 </html>

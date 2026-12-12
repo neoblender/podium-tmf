@@ -214,15 +214,19 @@
 
   async function ingestDocumentPayload(fileName, contentText, fileSizeKb, ingestedByLabel, rawOpts) {
     if (!assertWritable()) return;
-    const study = getActiveStudy();
+    const opts = rawOpts || {};
+    const study = opts.targetStudy || getActiveStudy();
     if (!study) return;
 
-    showToast(`Locking WORM SHA-256 & running ALCOA+ QC on ${fileName}...`);
-    const opts = rawOpts || {};
+    if (!opts.silentBackground) {
+      showToast(`Locking WORM SHA-256 & running ALCOA+ QC on ${fileName}...`);
+    }
     let sha256 = opts.precomputedSha256 || '';
     let binaryStored = false;
     let mimeType = opts.mimeType || 'application/pdf';
-    const inferredBlinding = opts.blindingAccess || (/\bunblinded\b|randomization\s+seed|kit\s+dispensing|kit\s+allocation/i.test(`${fileName} ${contentText}`) ? 'unblinded' : 'blinded');
+    const pathContext = opts.relativePath && opts.relativePath !== fileName ? `[Folder Path: ${opts.relativePath}]\n` : '';
+    const effectiveText = `${pathContext}${contentText}`;
+    const inferredBlinding = opts.blindingAccess || (/\bunblinded\b|randomization\s+seed|kit\s+dispensing|kit\s+allocation/i.test(`${fileName} ${effectiveText}`) ? 'unblinded' : 'blinded');
 
     if (opts.bytesUint8 && window.TMF_VAULT_ENGINE) {
       const wormRes = await window.TMF_VAULT_ENGINE.storeBinaryWorm({
@@ -235,7 +239,7 @@
       sha256 = wormRes.sha256;
       binaryStored = true;
     } else if (!sha256) {
-      sha256 = await window.TMF_API.sha256Hex(`${fileName}::${contentText}`);
+      sha256 = await window.TMF_API.sha256Hex(`${fileName}::${effectiveText}`);
     }
 
     // Try Claude Opus 5.5 live classification + QC first, with deterministic fallback
@@ -255,12 +259,12 @@
         level: a.level,
       })),
       customRules: (study.customRules || []).filter((r) => r.enabled !== false),
-      fileName,
-      extractedText: contentText.slice(0, 14000),
+      fileName: opts.relativePath || fileName,
+      extractedText: effectiveText.slice(0, 14000),
     });
 
     if (!analysis || !analysis.proposed) {
-      analysis = window.TMF_API.runDeterministicClassifyAndQc(study, fileName, contentText, sha256);
+      analysis = window.TMF_API.runDeterministicClassifyAndQc(study, opts.relativePath || fileName, effectiveText, sha256);
     } else {
       analysis.sha256 = sha256;
     }
@@ -274,10 +278,11 @@
 
     if (analysis.routedTo === 'holding_pen') {
       const holdItem = {
-        id: 'hld-' + Date.now().toString(36),
+        id: 'hld-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 5),
         ingestedAtUtc: nowUtc,
         ingestedBy: actorLabel,
         originalFileName: fileName,
+        sourcePath: opts.relativePath || '',
         fileSizeKb: fileSizeKb || Math.max(48, Math.round(contentText.length / 8)),
         sha256,
         binaryStored,
@@ -293,26 +298,29 @@
       state.selectedHoldingId = holdItem.id;
 
       appendAuditEvent(study, {
-        actorName: 'Podium TMF ALCOA+ Engine (Claude Opus 5.5)',
+        actorName: opts.silentBackground ? `Hot-Folder Auto-Watch (${actorLabel})` : 'Podium TMF ALCOA+ Engine (Claude Opus 5.5)',
         actorEmail: 'system-qc@cadenceclinical.com',
         actorRole: 'Automated ALCOA+ & Study Rule Gate',
-        action: 'ROUTED_TO_HOLDING_PEN',
+        action: opts.silentBackground ? 'HOT_FOLDER_AUTO_INGESTED' : 'ROUTED_TO_HOLDING_PEN',
         targetName: fileName,
         artifactNumber: analysis.proposed.artifactNumber,
-        summary: `Quarantined in Holding Pen (${holdItem.failedChecks.length} failed check(s): ${holdItem.failedChecks.map((f) => f.checkId).join(', ')}).`,
+        summary: `${opts.silentBackground ? `[Auto-Watched] ` : ''}Quarantined in Holding Pen (${holdItem.failedChecks.length} failed check(s): ${holdItem.failedChecks.map((f) => f.checkId).join(', ')}).`,
         sha256,
       });
 
       await persistActiveStudy();
-      state.currentView = 'holding';
+      if (!opts.silentBackground) {
+        state.currentView = 'holding';
+      }
       renderAll();
-      showToast(`🛑 QC Exception: ${fileName} routed to Remediation Holding Pen (${holdItem.failedChecks.length} issue${holdItem.failedChecks.length === 1 ? '' : 's'}).`, 'warning');
+      showToast(`🛑 ${opts.silentBackground ? 'Watched Folder Auto-Ingest' : 'QC Exception'}: ${fileName} → Holding Pen (${holdItem.failedChecks.length} issue${holdItem.failedChecks.length === 1 ? '' : 's'}).`, 'warning');
     } else {
       const stgItem = {
-        id: 'stg-' + Date.now().toString(36),
+        id: 'stg-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 5),
         ingestedAtUtc: nowUtc,
         ingestedBy: actorLabel,
         originalFileName: fileName,
+        sourcePath: opts.relativePath || '',
         fileSizeKb: fileSizeKb || Math.max(64, Math.round(contentText.length / 8)),
         sha256,
         binaryStored,
@@ -325,23 +333,27 @@
       };
       study.stagingQueue.unshift(stgItem);
       state.selectedStagingId = stgItem.id;
-      state.stagingDraft = JSON.parse(JSON.stringify(stgItem.proposed));
+      if (!opts.silentBackground || !state.stagingDraft) {
+        state.stagingDraft = JSON.parse(JSON.stringify(stgItem.proposed));
+      }
 
       appendAuditEvent(study, {
-        actorName: 'Podium TMF ALCOA+ Engine (Claude Opus 5.5)',
+        actorName: opts.silentBackground ? `Hot-Folder Auto-Watch (${actorLabel})` : 'Podium TMF ALCOA+ Engine (Claude Opus 5.5)',
         actorEmail: 'system-qc@cadenceclinical.com',
         actorRole: 'Automated ALCOA+ & Study Rule Gate',
-        action: 'QUEUED_READY_TO_PROCESS',
+        action: opts.silentBackground ? 'HOT_FOLDER_AUTO_INGESTED' : 'QUEUED_READY_TO_PROCESS',
         targetName: fileName,
         artifactNumber: stgItem.proposed.artifactNumber,
-        summary: `Passed all ALCOA+ & Custom Study checks (${stgItem.aiConfidence}% confidence → ${stgItem.proposed.artifactNumber} ${stgItem.proposed.artifactName}).`,
+        summary: `${opts.silentBackground ? `[Auto-Watched] ` : ''}Passed all ALCOA+ & Custom Study checks (${stgItem.aiConfidence}% confidence → ${stgItem.proposed.artifactNumber} ${stgItem.proposed.artifactName}).`,
         sha256,
       });
 
       await persistActiveStudy();
-      state.currentView = 'staging';
+      if (!opts.silentBackground) {
+        state.currentView = 'staging';
+      }
       renderAll();
-      showToast(`✅ ALCOA+ Passed! ${fileName} staged in Ready to Be Processed (${stgItem.proposed.artifactNumber}).`);
+      showToast(`✅ ${opts.silentBackground ? 'Watched Folder Auto-Ingest' : 'ALCOA+ Passed'}: ${fileName} → Ready to Be Processed (${stgItem.proposed.artifactNumber}).`);
     }
   }
 
@@ -412,6 +424,22 @@
       const matrix = window.TMF_API.computeSiteReconciliationMatrix(study);
       const totalGaps = matrix.reduce((acc, s) => acc + s.criticalCount + s.warningCount, 0);
       document.getElementById('badgeReconcileGaps').textContent = String(totalGaps);
+    }
+
+    // Live Hot-Folder Watch Badge in Topbar
+    const watchBadge = document.getElementById('topbarWatchBadge');
+    const watchText = document.getElementById('topbarWatchText');
+    if (watchBadge && watchText && study && window.TMF_FOLDER_WATCHER) {
+      const ws = window.TMF_FOLDER_WATCHER.getRuntimeStatus(study);
+      const labels = [];
+      if (ws.localWatching) labels.push(`📂 ${ws.localFolderName}`);
+      if (ws.cloudWatching) labels.push(ws.cloudProvider === 'google_drive' ? '☁️ GDrive' : '☁️ SharePoint');
+      if (labels.length > 0) {
+        watchBadge.classList.remove('hidden');
+        watchText.textContent = `Auto-Watching: ${labels.join(' + ')}`;
+      } else {
+        watchBadge.classList.add('hidden');
+      }
     }
 
     // Blinding Clearance & Inspector Banner UI
@@ -533,6 +561,8 @@
           </div>
         </div>
       </div>
+
+      ${renderHotFolderWatcherCardHtml(study)}
 
       <div class="grid-2">
         <!-- Default ALCOA+ Checks -->
@@ -657,6 +687,8 @@
       });
     });
 
+    bindHotFolderWatcherEvents(root, study);
+
     root.querySelectorAll('[data-toggle-alcoa]').forEach((cb) => {
       cb.addEventListener('change', async () => {
         const item = study.alcoaChecks.find((c) => c.id === cb.dataset.toggleAlcoa);
@@ -718,6 +750,457 @@
     });
 
     document.getElementById('btnAddCustomRule')?.addEventListener('click', () => openAddCustomRuleModal(study));
+  }
+
+  // ==========================================================================
+  // LIVE WATCHED HOT-FOLDERS (LOCAL HARD DRIVE & SHAREPOINT / CLOUD DRIVES)
+  // ==========================================================================
+
+  function renderHotFolderWatcherCardHtml(study) {
+    if (!window.TMF_FOLDER_WATCHER) return '';
+    const fw = window.TMF_FOLDER_WATCHER;
+    const cfg = fw.ensureHotFolderConfig(study);
+    const rt = fw.getRuntimeStatus(study);
+    const secrets = fw.getSessionSecrets(study.id);
+    const supportsPicker = fw.supportsLiveDirectoryWatch();
+    const webhookUrl = `${window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1' ? 'https://podium-tmf.netlify.app' : window.location.origin}/api/connectors/webhook-ingest?study=${encodeURIComponent(study.code)}`;
+
+    return `
+      <div class="card" style="margin-bottom:16px">
+        <div class="card-header">
+          <div>
+            <h2 class="card-title">📡 Live Watched Hot-Folders — Local Hard Drive &amp; Cloud Drives (SharePoint / OneDrive / Google Drive)</h2>
+            <p class="card-sub">Point Podium TMF to any folder on your computer or SharePoint / Cloud Document Library. Every new file dropped there is automatically hashed into WORM SHA-256, checked against ALCOA+ &amp; study rules, and triaged in real time.</p>
+          </div>
+          <span id="hotFolderHeaderStatusBadge" class="badge ${(rt.localWatching || rt.cloudWatching) ? 'badge-emerald' : 'badge-slate'}">
+            ${(rt.localWatching || rt.cloudWatching) ? '🟢 Live Auto-Watch Active' : '⚪ Idle — Point to Folder to Watch'}
+          </span>
+        </div>
+        <div class="card-body">
+          <div class="grid-2" style="margin-bottom:14px">
+            <!-- LEFT: Local Hard Drive or Desktop-Synced OneDrive / SharePoint Folder -->
+            <div id="localWatchPanel" class="hotfolder-panel ${rt.localWatching ? 'active-watch' : ''}">
+              <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;margin-bottom:8px">
+                <div>
+                  <strong style="font-size:13.5px;color:#0f172a">💻 1. Local Hard Drive or Synced Desktop Cloud Folder</strong>
+                  <div style="font-size:11.8px;color:#475569;margin-top:2px">Watch any Mac/PC directory — including locally synced <strong>SharePoint / OneDrive</strong>, <strong>Box Drive</strong>, or <strong>Google Drive</strong> folders.</div>
+                </div>
+                <span id="localWatchPill" class="badge ${rt.localWatching ? 'badge-emerald' : 'badge-slate'}">${rt.localWatching ? '🟢 Watching (4s + OS Push)' : 'Not Watching'}</span>
+              </div>
+
+              <div id="localWatchStatusBox" style="background:#fff;border:1px solid #e2e8f0;border-radius:9px;padding:9px 11px;font-size:12px;margin-bottom:10px">
+                ${rt.localWatching ? `
+                  <div><strong>Active Watched Folder:</strong> <code>${esc(rt.localFolderName)}</code></div>
+                  <div id="localWatchHeartbeatLine" style="color:#047857;font-size:11.5px;margin-top:3px">
+                    🟢 Monitoring live (${rt.localTotalFiles} eligible files tracked · Last sweep: ${rt.localLastScanUtc ? esc(rt.localLastScanUtc.slice(11, 19)) + 'Z' : 'just now'}) — drop any new PDF/DOCX into Finder/Explorer!
+                  </div>
+                ` : `
+                  <div id="localSavedHandleHint" style="color:#475569">
+                    ${cfg.localFolderName ? `Last folder: <code>${esc(cfg.localFolderName)}</code> · Click below to start or reconnect live monitoring.` : 'No local folder linked yet. Click <strong>Point to Local Folder &amp; Auto-Watch</strong> below.'}
+                  </div>
+                `}
+                ${rt.localError ? `<div style="color:#b91c1c;margin-top:4px">⚠️ ${esc(rt.localError)}</div>` : ''}
+              </div>
+
+              <div style="display:flex;flex-direction:column;gap:5px;font-size:12px;margin-bottom:11px">
+                <label style="display:flex;align-items:center;gap:7px">
+                  <input type="checkbox" id="chkWatchSubfolders" ${cfg.includeSubfolders !== false ? 'checked' : ''} />
+                  <span>Monitor subfolders recursively (e.g., <code>Site 104/</code>, <code>Site 108/</code>, <code>Zone 05/</code>)</span>
+                </label>
+                <label style="display:flex;align-items:center;gap:7px">
+                  <input type="checkbox" id="chkIngestExisting" ${cfg.ingestExistingOnConnect !== false ? 'checked' : ''} />
+                  <span>Ingest existing un-filed documents immediately on connect (uncheck = only grab NEW drops)</span>
+                </label>
+              </div>
+
+              <div style="display:flex;gap:7px;flex-wrap:wrap">
+                ${supportsPicker ? `
+                  <button type="button" id="btnPickLocalWatchDir" class="btn btn-primary btn-sm">📂 ${rt.localWatching ? 'Switch Watched Folder' : 'Point to Local Folder & Auto-Watch'}</button>
+                  <button type="button" id="btnReconnectLocalDir" class="btn btn-emerald btn-sm hidden">🔄 Reconnect Saved Folder</button>
+                ` : ''}
+                ${rt.localWatching ? `
+                  <button type="button" id="btnForceLocalSweep" class="btn btn-outline btn-sm">🔍 Sweep Now</button>
+                  <button type="button" id="btnStopLocalWatch" class="btn btn-rose-soft btn-sm">⏹ Stop Watching</button>
+                ` : ''}
+                <button type="button" id="btnScanFolderSnapshot" class="btn btn-outline btn-sm" title="Works in Safari, Firefox, and Chrome — scans an entire folder & only ingests new delta files">📁 ${supportsPicker ? 'One-Shot Folder Delta Scan' : 'Select Folder to Auto-Ingest New Files'}</button>
+              </div>
+            </div>
+
+            <!-- RIGHT: Direct Cloud Drive Connector (SharePoint Online / OneDrive / Google Drive / Power Automate) -->
+            <div id="cloudWatchPanel" class="hotfolder-panel ${rt.cloudWatching ? 'active-watch' : ''}">
+              <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;margin-bottom:8px">
+                <div>
+                  <strong style="font-size:13.5px;color:#0f172a">☁️ 2. Cloud Drive Hot-Folder (SharePoint / OneDrive / Google Drive)</strong>
+                  <div style="font-size:11.8px;color:#475569;margin-top:2px">Poll SharePoint Document Libraries directly via Microsoft Graph API v1.0, Google Drive API v3, or push zero-delay drops via Power Automate webhook.</div>
+                </div>
+                <span id="cloudWatchPill" class="badge ${rt.cloudWatching ? 'badge-emerald' : 'badge-slate'}">${rt.cloudWatching ? `🟢 Polling (${cfg.pollIntervalSec}s)` : 'Idle'}</span>
+              </div>
+
+              <div class="grid-2" style="margin-bottom:8px">
+                <label class="field" style="margin-bottom:0">
+                  <span>Cloud Provider</span>
+                  <select id="hfCloudProvider">
+                    <option value="sharepoint_graph" ${cfg.cloudProvider === 'sharepoint_graph' ? 'selected' : ''}>🟢 Microsoft SharePoint / OneDrive (Graph API)</option>
+                    <option value="google_drive" ${cfg.cloudProvider === 'google_drive' ? 'selected' : ''}>🟢 Google Drive Shared Folder (Drive API v3)</option>
+                    <option value="sharepoint_sandbox" ${cfg.cloudProvider === 'sharepoint_sandbox' ? 'selected' : ''}>🧪 SharePoint Hot-Folder Simulator (Instant Demo)</option>
+                  </select>
+                </label>
+                <label class="field" style="margin-bottom:0">
+                  <span>Auto-Check Interval</span>
+                  <select id="hfPollInterval">
+                    <option value="10" ${Number(cfg.pollIntervalSec) === 10 ? 'selected' : ''}>Every 10 seconds</option>
+                    <option value="15" ${Number(cfg.pollIntervalSec) === 15 ? 'selected' : ''}>Every 15 seconds</option>
+                    <option value="30" ${Number(cfg.pollIntervalSec) === 30 ? 'selected' : ''}>Every 30 seconds</option>
+                    <option value="60" ${Number(cfg.pollIntervalSec) === 60 ? 'selected' : ''}>Every 60 seconds</option>
+                  </select>
+                </label>
+              </div>
+
+              <label class="field" style="margin-bottom:8px">
+                <span>${cfg.cloudProvider === 'google_drive' ? 'Google Drive Folder URL or Folder ID *' : 'SharePoint Document Library / Folder URL or Sharing Link *'}</span>
+                <input type="text" id="hfCloudUrl" value="${esc(cfg.cloudFolderUrl)}" placeholder="${cfg.cloudProvider === 'google_drive' ? 'https://drive.google.com/drive/folders/1AbCdEfGhIjK...' : 'https://company.sharepoint.com/sites/ONC-301/Shared Documents/TMF_Dropzone'}" />
+              </label>
+
+              ${cfg.cloudProvider === 'sharepoint_graph' ? `
+                <div class="grid-2" style="margin-bottom:8px">
+                  <label class="field" style="margin-bottom:0">
+                    <span>Graph Access Token (or leave blank if using Entra App)</span>
+                    <input type="password" id="hfAccessToken" value="${esc(secrets.accessToken)}" placeholder="Bearer eyJ0eXAiOiJKV1Qi... (or MICROSOFT_GRAPH_ACCESS_TOKEN env)" />
+                  </label>
+                  <label class="field" style="margin-bottom:0">
+                    <span>Optional Subfolder Path (if Site root URL used)</span>
+                    <input type="text" id="hfFolderPath" value="${esc(cfg.cloudFolderPath || '')}" placeholder="e.g., /00_TMF_Dropzone/ONC-301" />
+                  </label>
+                </div>
+                <details style="font-size:11.8px;margin-bottom:9px">
+                  <summary style="cursor:pointer;color:#0369a1;font-weight:600">🔑 Or authenticate via Azure Entra ID Service Principal (Tenant + Client + Secret)</summary>
+                  <div class="grid-3" style="margin-top:7px">
+                    <label class="field" style="margin-bottom:0"><span>Tenant ID</span><input type="text" id="hfTenantId" value="${esc(cfg.tenantId || '')}" placeholder="xxxxxxxx-xxxx-..." /></label>
+                    <label class="field" style="margin-bottom:0"><span>Client ID</span><input type="text" id="hfClientId" value="${esc(cfg.clientId || '')}" placeholder="xxxxxxxx-xxxx-..." /></label>
+                    <label class="field" style="margin-bottom:0"><span>Client Secret</span><input type="password" id="hfClientSecret" value="${esc(secrets.clientSecret)}" placeholder="Entra secret" /></label>
+                  </div>
+                </details>
+              ` : cfg.cloudProvider === 'google_drive' ? `
+                <div class="grid-2" style="margin-bottom:9px">
+                  <label class="field" style="margin-bottom:0">
+                    <span>Google OAuth Bearer Token</span>
+                    <input type="password" id="hfAccessToken" value="${esc(secrets.accessToken)}" placeholder="ya29.a0AfH6SM..." />
+                  </label>
+                  <label class="field" style="margin-bottom:0">
+                    <span>Or Google Drive API Key (Shared Folder)</span>
+                    <input type="password" id="hfGoogleApiKey" value="${esc(secrets.apiKey)}" placeholder="AIzaSy..." />
+                  </label>
+                </div>
+              ` : `
+                <div style="background:#eff6ff;border:1px solid #bfdbfe;border-radius:8px;padding:8px 10px;font-size:11.8px;color:#1e3a8a;margin-bottom:9px">
+                  <strong>🧪 Zero-Setup SharePoint Simulator Ready:</strong> Enable <strong>Start Cloud Auto-Watch</strong> below, then click either simulated drop button to drop a document into the virtual SharePoint library and watch Podium TMF automatically grab and triage it!
+                  <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:7px">
+                    <button type="button" id="btnSimSpCleanDrop" class="btn btn-outline btn-sm" style="background:#fff">☁️ Drop Clean IRB Approval in SharePoint</button>
+                    <button type="button" id="btnSimSpBadDrop" class="btn btn-outline btn-sm" style="background:#fff">☁️ Drop Defective Draft in SharePoint</button>
+                  </div>
+                </div>
+              `}
+
+              <div id="cloudWatchHeartbeatLine" style="font-size:11.5px;color:${rt.cloudError ? '#b91c1c' : '#047857'};margin-bottom:8px">
+                ${rt.cloudError
+                  ? `⚠️ ${esc(rt.cloudError)}`
+                  : (rt.cloudLastPollUtc ? `✓ Last cloud check: ${esc(rt.cloudLastPollUtc.slice(11, 19))}Z` : '')}
+              </div>
+
+              <div style="display:flex;gap:7px;flex-wrap:wrap">
+                ${rt.cloudWatching ? `
+                  <button type="button" id="btnStopCloudWatch" class="btn btn-rose-soft btn-sm">⏹ Stop Cloud Auto-Watch</button>
+                ` : `
+                  <button type="button" id="btnStartCloudWatch" class="btn btn-primary btn-sm">🟢 Start Cloud Auto-Watch</button>
+                `}
+                <button type="button" id="btnPollCloudNow" class="btn btn-outline btn-sm">🔄 Check &amp; Pull New Files Now</button>
+                <button type="button" id="btnTestCloudConn" class="btn btn-outline btn-sm">🔌 Test Connection</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Instant SharePoint Power Automate / Box / CLI Push Webhook Strip & Live Activity Feed -->
+          <div class="grid-2">
+            <div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:10px 13px;font-size:11.8px">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:5px">
+                <strong>⚡ Instant SharePoint Power Automate / Box / Network Agent Push Webhook</strong>
+                <button type="button" id="btnCopyWebhookUrl" class="btn btn-outline btn-sm" data-webhook-url="${esc(webhookUrl)}">📋 Copy Webhook URL</button>
+              </div>
+              <div style="color:#475569;margin-bottom:5px">
+                Connect a 2-step <strong>Microsoft Power Automate</strong> flow (<em>"When a file is created in a SharePoint folder" → "HTTP POST"</em>) using any API key from <strong>📤 Partner Export &amp; /mcp</strong> for zero-second cloud ingestion directly into WORM storage:
+              </div>
+              <code style="display:block;background:#0f172a;color:#a7f3d0;padding:7px 9px;border-radius:7px;font-size:11px;word-break:break-all">POST ${esc(webhookUrl)}  (Header: Authorization: Bearer ptmf_live_...)</code>
+            </div>
+
+            <div>
+              <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:5px">
+                <strong style="font-size:12px;color:#0f172a">📜 Live Hot-Folder Auto-Ingest Activity Feed (${cfg.activityLog.length})</strong>
+                ${cfg.activityLog.length > 0 ? `<button type="button" id="btnClearWatchLog" class="mini-link-btn" style="color:#64748b">Clear Feed</button>` : ''}
+              </div>
+              <div id="hotFolderActivityBox" class="watch-activity-feed">
+                ${cfg.activityLog.length === 0
+                  ? `<div style="color:#94a3b8;padding:12px 4px;text-align:center">No hot-folder drops logged yet. Connect a local folder or start SharePoint watch above!</div>`
+                  : cfg.activityLog.slice(0, 15).map((a) => `
+                      <div style="padding:5px 0;border-bottom:1px solid #f1f5f9">
+                        <span style="font-family:monospace;color:#64748b">${esc(String(a.timestampUtc || '').slice(11, 19))}Z</span> ·
+                        <strong>${esc(a.source)}</strong> →
+                        <code>${esc(a.fileName)}</code>
+                        <div style="color:#475569;font-size:11.2px">${esc(a.detail)}</div>
+                      </div>
+                    `).join('')}
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  function refreshHotFolderLiveTelemetry() {
+    const study = getActiveStudy();
+    if (!study || state.currentView !== 'intake' || !window.TMF_FOLDER_WATCHER) return;
+    const rt = window.TMF_FOLDER_WATCHER.getRuntimeStatus(study);
+    const cfg = window.TMF_FOLDER_WATCHER.ensureHotFolderConfig(study);
+
+    const localLine = document.getElementById('localWatchHeartbeatLine');
+    if (localLine && rt.localWatching) {
+      localLine.textContent = `🟢 Monitoring live (${rt.localTotalFiles} eligible files tracked · Last sweep: ${rt.localLastScanUtc ? rt.localLastScanUtc.slice(11, 19) + 'Z' : 'just now'}) — drop any new PDF/DOCX into Finder/Explorer!`;
+    }
+    const cloudLine = document.getElementById('cloudWatchHeartbeatLine');
+    if (cloudLine) {
+      cloudLine.style.color = rt.cloudError ? '#b91c1c' : '#047857';
+      cloudLine.textContent = rt.cloudError
+        ? `⚠️ ${rt.cloudError}`
+        : (rt.cloudLastPollUtc ? `✓ Last cloud check: ${rt.cloudLastPollUtc.slice(11, 19)}Z` : '');
+    }
+    const actBox = document.getElementById('hotFolderActivityBox');
+    if (actBox && cfg.activityLog.length > 0) {
+      actBox.innerHTML = cfg.activityLog.slice(0, 15).map((a) => `
+        <div style="padding:5px 0;border-bottom:1px solid #f1f5f9">
+          <span style="font-family:monospace;color:#64748b">${esc(String(a.timestampUtc || '').slice(11, 19))}Z</span> ·
+          <strong>${esc(a.source)}</strong> →
+          <code>${esc(a.fileName)}</code>
+          <div style="color:#475569;font-size:11.2px">${esc(a.detail)}</div>
+        </div>
+      `).join('');
+    }
+  }
+
+  function bindHotFolderWatcherEvents(root, study) {
+    if (!window.TMF_FOLDER_WATCHER) return;
+    const fw = window.TMF_FOLDER_WATCHER;
+    const cfg = fw.ensureHotFolderConfig(study);
+
+    // Check if IndexedDB holds a previously authorized local directory handle to offer 1-click Reconnect!
+    fw.checkSavedHandleStatus(study.id).then((st) => {
+      if (st.state === 'saved_needs_reconnect') {
+        const recBtn = document.getElementById('btnReconnectLocalDir');
+        if (recBtn) {
+          recBtn.classList.remove('hidden');
+          recBtn.textContent = `🔄 Re-Activate Watch on "${st.folderName}"`;
+        }
+      }
+    }).catch(() => {});
+
+    document.getElementById('chkWatchSubfolders')?.addEventListener('change', async (e) => {
+      cfg.includeSubfolders = e.target.checked;
+      await persistActiveStudy();
+    });
+    document.getElementById('chkIngestExisting')?.addEventListener('change', async (e) => {
+      cfg.ingestExistingOnConnect = e.target.checked;
+      await persistActiveStudy();
+    });
+
+    document.getElementById('btnPickLocalWatchDir')?.addEventListener('click', async () => {
+      if (!assertWritable()) return;
+      try {
+        const watcher = await fw.pickAndWatchLocalFolder(study);
+        appendAuditEvent(study, {
+          action: 'HOT_FOLDER_WATCH_STARTED',
+          targetName: `Local Folder: ${watcher.folderName}`,
+          summary: `Activated live hot-folder monitoring on local directory "${watcher.folderName}" (recursive=${cfg.includeSubfolders !== false}).`,
+        });
+        await persistActiveStudy();
+        renderAll();
+        showToast(`🟢 Now watching "${watcher.folderName}"! Drop any new document into that folder and Podium TMF will pull it in automatically.`);
+      } catch (err) {
+        if (err && err.name === 'AbortError') return;
+        showToast(err.message || 'Could not attach folder watcher.', 'error');
+      }
+    });
+
+    document.getElementById('btnReconnectLocalDir')?.addEventListener('click', async () => {
+      if (!assertWritable()) return;
+      try {
+        const watcher = await fw.reconnectSavedLocalFolder(study);
+        await persistActiveStudy();
+        renderAll();
+        showToast(`🟢 Re-activated live watch on "${watcher.folderName}"!`);
+      } catch (err) {
+        showToast(err.message || 'Please re-select the folder.', 'warning');
+      }
+    });
+
+    document.getElementById('btnForceLocalSweep')?.addEventListener('click', async () => {
+      const res = await fw.scanLocalDirectoryOnce(study, false);
+      await persistActiveStudy();
+      renderAll();
+      showToast(res.newCount > 0 ? `✅ Pulled ${res.newCount} new document(s) from watched folder!` : '✓ Watched folder is up to date (0 new files).');
+    });
+
+    document.getElementById('btnStopLocalWatch')?.addEventListener('click', () => {
+      fw.stopLocalWatch(study.id, false);
+      renderAll();
+      showToast('⏹ Paused local folder watcher.');
+    });
+
+    document.getElementById('btnScanFolderSnapshot')?.addEventListener('click', () => {
+      if (!assertWritable()) return;
+      document.getElementById('globalFolderSnapshotInput')?.click();
+    });
+
+    // Cloud Drive Controls
+    const syncCloudFormToConfig = () => {
+      const provEl = document.getElementById('hfCloudProvider');
+      const intEl = document.getElementById('hfPollInterval');
+      const urlEl = document.getElementById('hfCloudUrl');
+      const pathEl = document.getElementById('hfFolderPath');
+      const tenEl = document.getElementById('hfTenantId');
+      const cliEl = document.getElementById('hfClientId');
+      if (provEl) cfg.cloudProvider = provEl.value;
+      if (intEl) cfg.pollIntervalSec = Number(intEl.value) || 15;
+      if (urlEl) cfg.cloudFolderUrl = urlEl.value.trim();
+      if (pathEl) cfg.cloudFolderPath = pathEl.value.trim();
+      if (tenEl) cfg.tenantId = tenEl.value.trim();
+      if (cliEl) cfg.clientId = cliEl.value.trim();
+
+      const tokEl = document.getElementById('hfAccessToken');
+      const secEl = document.getElementById('hfClientSecret');
+      const apiEl = document.getElementById('hfGoogleApiKey');
+      const secretPatch = {};
+      if (tokEl) secretPatch.accessToken = tokEl.value.trim();
+      if (secEl) secretPatch.clientSecret = secEl.value.trim();
+      if (apiEl) secretPatch.apiKey = apiEl.value.trim();
+      fw.setSessionSecrets(study.id, secretPatch);
+    };
+
+    document.getElementById('hfCloudProvider')?.addEventListener('change', async () => {
+      syncCloudFormToConfig();
+      if (cfg.cloudProvider === 'google_drive' && cfg.cloudFolderUrl.includes('sharepoint.com')) {
+        cfg.cloudFolderUrl = '';
+      } else if (cfg.cloudProvider !== 'google_drive' && !cfg.cloudFolderUrl) {
+        cfg.cloudFolderUrl = 'https://company.sharepoint.com/sites/ONC-301-Clinical/Shared%20Documents/00_TMF_Dropzone';
+      }
+      await persistActiveStudy();
+      renderAll();
+    });
+
+    ['hfPollInterval', 'hfCloudUrl', 'hfFolderPath', 'hfTenantId', 'hfClientId'].forEach((id) => {
+      document.getElementById(id)?.addEventListener('change', async () => {
+        syncCloudFormToConfig();
+        await persistActiveStudy();
+      });
+    });
+    ['hfAccessToken', 'hfClientSecret', 'hfGoogleApiKey'].forEach((id) => {
+      document.getElementById(id)?.addEventListener('input', () => syncCloudFormToConfig());
+    });
+
+    document.getElementById('btnStartCloudWatch')?.addEventListener('click', async () => {
+      if (!assertWritable()) return;
+      syncCloudFormToConfig();
+      fw.startCloudAutoPoll(study);
+      appendAuditEvent(study, {
+        action: 'HOT_FOLDER_WATCH_STARTED',
+        targetName: `Cloud Drive (${cfg.cloudProvider})`,
+        summary: `Started automatic cloud drive polling every ${cfg.pollIntervalSec}s on ${cfg.cloudFolderUrl || cfg.cloudProvider}.`,
+      });
+      await persistActiveStudy();
+      renderAll();
+      showToast(`🟢 Started Cloud Drive Auto-Watch (every ${cfg.pollIntervalSec}s)!`);
+    });
+
+    document.getElementById('btnStopCloudWatch')?.addEventListener('click', async () => {
+      cfg.autoPollCloud = false;
+      fw.stopCloudAutoPoll(study.id);
+      await persistActiveStudy();
+      renderAll();
+      showToast('⏹ Stopped Cloud Drive Auto-Watch.');
+    });
+
+    document.getElementById('btnPollCloudNow')?.addEventListener('click', async () => {
+      if (!assertWritable()) return;
+      syncCloudFormToConfig();
+      const btn = document.getElementById('btnPollCloudNow');
+      btn.disabled = true;
+      btn.textContent = 'Checking Cloud...';
+      try {
+        const res = await fw.pollCloudConnectorOnce(study);
+        await persistActiveStudy();
+        renderAll();
+        showToast(res.ingestedCount > 0
+          ? `☁️ Pulled & triaged ${res.ingestedCount} new cloud document(s)!`
+          : '✓ Cloud folder checked — 0 new un-ingested documents.');
+      } catch (err) {
+        renderAll();
+        showToast(err.message || 'Cloud check failed.', 'error');
+      }
+    });
+
+    document.getElementById('btnTestCloudConn')?.addEventListener('click', async () => {
+      syncCloudFormToConfig();
+      const btn = document.getElementById('btnTestCloudConn');
+      btn.disabled = true;
+      btn.textContent = 'Testing...';
+      try {
+        const res = await fw.pollCloudConnectorOnce(study, { testOnly: true });
+        showToast(`🟢 Connected (${res.provider}): ${res.totalDetectedInFolder} eligible file(s) visible (${res.newUnprocessedCount} new).`);
+      } catch (err) {
+        showToast(err.message || 'Connection test failed.', 'error');
+      } finally {
+        btn.disabled = false;
+        btn.textContent = '🔌 Test Connection';
+      }
+    });
+
+    document.getElementById('btnSimSpCleanDrop')?.addEventListener('click', async () => {
+      if (!assertWritable()) return;
+      fw.queueSimulatedSharePointDrop(study, 'clean');
+      if (fw.getRuntimeStatus(study).cloudWatching) {
+        showToast('☁️ File dropped into SharePoint! Watch the active background poller grab it automatically...');
+      } else {
+        await fw.pollCloudConnectorOnce(study);
+        await persistActiveStudy();
+        renderAll();
+      }
+    });
+
+    document.getElementById('btnSimSpBadDrop')?.addEventListener('click', async () => {
+      if (!assertWritable()) return;
+      fw.queueSimulatedSharePointDrop(study, 'defective');
+      if (fw.getRuntimeStatus(study).cloudWatching) {
+        showToast('☁️ Defective draft dropped into SharePoint! Watch the active background poller grab & quarantine it...');
+      } else {
+        await fw.pollCloudConnectorOnce(study);
+        await persistActiveStudy();
+        renderAll();
+      }
+    });
+
+    document.getElementById('btnCopyWebhookUrl')?.addEventListener('click', async (e) => {
+      const url = e.currentTarget.dataset.webhookUrl;
+      try {
+        await navigator.clipboard.writeText(url);
+        showToast('📋 Copied SharePoint Power Automate / Cloud Webhook URL!');
+      } catch (_e) {
+        showToast(`Webhook URL: ${url}`);
+      }
+    });
+
+    document.getElementById('btnClearWatchLog')?.addEventListener('click', async () => {
+      cfg.activityLog = [];
+      await persistActiveStudy();
+      renderAll();
+    });
   }
 
   function openAddCustomRuleModal(study) {
@@ -4073,6 +4556,8 @@
               <option value="REGULATORY_25YR_ARCHIVE_EXPORTED" ${state.auditActionFilter === 'REGULATORY_25YR_ARCHIVE_EXPORTED' ? 'selected' : ''}>REGULATORY_25YR_ARCHIVE_EXPORTED</option>
               <option value="FDA_CSA_VALIDATION_EXECUTED" ${state.auditActionFilter === 'FDA_CSA_VALIDATION_EXECUTED' ? 'selected' : ''}>FDA_CSA_VALIDATION_EXECUTED</option>
               <option value="SITE_EDL_GENERATED" ${state.auditActionFilter === 'SITE_EDL_GENERATED' ? 'selected' : ''}>SITE_EDL_GENERATED</option>
+              <option value="HOT_FOLDER_AUTO_INGESTED" ${state.auditActionFilter === 'HOT_FOLDER_AUTO_INGESTED' ? 'selected' : ''}>HOT_FOLDER_AUTO_INGESTED</option>
+              <option value="HOT_FOLDER_WATCH_STARTED" ${state.auditActionFilter === 'HOT_FOLDER_WATCH_STARTED' ? 'selected' : ''}>HOT_FOLDER_WATCH_STARTED</option>
             </select>
           </div>
 
@@ -4332,6 +4817,53 @@
     document.getElementById('authGate').classList.add('hidden');
     state.studies = await window.TMF_API.loadStudies();
     state.activeStudyId = state.studies[0] ? state.studies[0].id : null;
+
+    if (window.TMF_FOLDER_WATCHER) {
+      window.TMF_FOLDER_WATCHER.initCallbacks({
+        onAutoIngestFile: async (evt) => {
+          let text = evt.extractedText || '';
+          if (!text && evt.fileObj) {
+            text = await extractReadableTextFromFile(evt.fileObj);
+          } else if (!text && evt.bytesUint8) {
+            text = new TextDecoder('latin1').decode(evt.bytesUint8.slice(0, 60000));
+          }
+          await ingestDocumentPayload(evt.fileName, text, evt.fileSizeKb, evt.sourceLabel, {
+            targetStudy: evt.study,
+            relativePath: evt.relativePath,
+            bytesUint8: evt.bytesUint8,
+            mimeType: evt.mimeType,
+            precomputedSha256: evt.precomputedSha256,
+            silentBackground: true,
+          });
+        },
+        onRemoteWebhookSync: (freshStudies) => {
+          const cur = getActiveStudy();
+          const fresh = (freshStudies || []).find((s) => cur && s.id === cur.id);
+          if (!fresh || !cur) return;
+          const prevTotal = (cur.stagingQueue || []).length + (cur.holdingPen || []).length;
+          const nextTotal = (fresh.stagingQueue || []).length + (fresh.holdingPen || []).length;
+          if (nextTotal > prevTotal) {
+            const diff = nextTotal - prevTotal;
+            const idx = state.studies.findIndex((s) => s.id === cur.id);
+            if (idx !== -1) state.studies[idx] = fresh;
+            renderAll();
+            showToast(`☁️ Cloud Webhook Auto-Ingested ${diff} new document(s) from SharePoint / Cloud Drive!`);
+          }
+        },
+        onStateChanged: () => {
+          renderSidebarAndHeader();
+          refreshHotFolderLiveTelemetry();
+        },
+      });
+
+      // Resume cloud auto-poll on any study that left it enabled
+      state.studies.forEach((st) => {
+        if (st.hotFolderConfig && st.hotFolderConfig.autoPollCloud) {
+          window.TMF_FOLDER_WATCHER.startCloudAutoPoll(st);
+        }
+      });
+    }
+
     renderAll();
 
     // Support cross-suite URL auto-filing (?autofiling=plans_smp | select_cda_site104 | activate_siv_site104)
@@ -4399,6 +4931,23 @@
     document.getElementById('btnTopQuickCopilot').addEventListener('click', () => {
       state.currentView = 'copilot';
       renderAll();
+    });
+    document.getElementById('topbarWatchBadge')?.addEventListener('click', () => {
+      state.currentView = 'intake';
+      renderAll();
+    });
+    document.getElementById('globalFolderSnapshotInput')?.addEventListener('change', async (e) => {
+      const st = getActiveStudy();
+      if (st && e.target.files && e.target.files.length > 0 && window.TMF_FOLDER_WATCHER) {
+        showToast(`📁 Scanning folder for new documents (${e.target.files.length} item(s))...`);
+        const res = await window.TMF_FOLDER_WATCHER.ingestWebkitDirectorySnapshot(st, e.target.files);
+        await persistActiveStudy();
+        renderAll();
+        showToast(res.ingestedCount > 0
+          ? `✅ Folder Scan Complete: Auto-ingested ${res.ingestedCount} new document(s) (${res.skippedCount} already-seen skipped).`
+          : `✓ Folder Scan Complete: All ${res.totalScanned} files in folder were already ingested (0 new deltas).`);
+        e.target.value = '';
+      }
     });
     document.getElementById('btnTopUploadDoc').addEventListener('click', () => {
       if (!assertWritable()) return;
