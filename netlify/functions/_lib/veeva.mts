@@ -1,8 +1,12 @@
 import { getDatabase } from "@netlify/database";
+import { getStore } from "@netlify/blobs";
 import crypto from "node:crypto";
+
+const WORM_VAULT_STORE = "podium-tmf-worm-vault";
 
 export interface VeevaVaultConfig {
   enabled: boolean;
+  operatingMode?: "veeva_mirrored" | "standalone_vault";
   connectionMode: "sandbox" | "live";
   vaultDns: string;       // e.g., "apexbio-clinical.veevavault.com"
   apiVersion: string;     // e.g., "v25.1"
@@ -42,6 +46,10 @@ export interface VeevaSyncReceipt {
   vaultDocumentNumber: string;
   lifecycleState: string;
   externalId: string;
+  mcpTransactionId: string;
+  mcpToolInvoked: string;
+  versionAction: "created_document" | "created_new_version";
+  binaryStreamedFromWorm: boolean;
   syncedAtUtc: string;
   syncedVia: "ui" | "auto_part11" | "mcp";
   mappedFields: VeevaDocumentPayload;
@@ -116,22 +124,33 @@ export function normalizeVaultDns(raw: string): string {
 export function mapRecordToVeevaPayload(
   doc: Record<string, unknown>,
   studyCode: string,
-  targetLifecycleState = "Approved"
+  targetLifecycleState = "Approved",
+  studyToc?: Array<Record<string, unknown>>
 ): VeevaDocumentPayload {
   const rawVer = String(doc.version || "1.0").replace(/^v/i, "");
   const [maj, min] = rawVer.split(".");
   const sha = String(doc.sha256 || "").slice(0, 16) || "unhashed";
   const sig = (doc.part11Signature || {}) as Record<string, unknown>;
-  const attestation = `ALCOA+ Verified & 21 CFR 11.200 Signed by ${String(sig.printedName || doc.filedBy || "Approver")} (${String(sig.signedAtUtc || doc.filedAtUtc || "")}) | SHA-256: ${String(doc.sha256 || "")}`;
+  const attestation = `ALCOA+ Verified & 21 CFR 11.200 Signed in Podium TMF by ${String(sig.printedName || doc.filedBy || "Approver")} (${String(sig.signedAtUtc || doc.filedAtUtc || "")}) | SHA-256: ${String(doc.sha256 || "")}`;
+
+  const matchedToc = Array.isArray(studyToc)
+    ? studyToc.find((a) => String(a.artifactNumber) === String(doc.artifactNumber))
+    : undefined;
+
+  const typeV = String(doc.veevaType || matchedToc?.veevaType || doc.zoneName || "Site Management");
+  const subtypeV = String(doc.veevaSubtype || matchedToc?.veevaSubtype || doc.sectionName || "General");
+  const classificationV = String(doc.veevaClassification || matchedToc?.veevaClassification || doc.artifactName || "Regulatory Document");
+  const lifecycleV = String(doc.veevaLifecycle || matchedToc?.veevaLifecycle || "TMF Document Lifecycle");
+  const finalState = String(doc.veevaTargetState || targetLifecycleState || "Approved");
 
   return {
-    type__v: String(doc.zoneName || "Site Management"),
-    subtype__v: String(doc.sectionName || "General"),
-    classification__v: String(doc.artifactName || "Regulatory Document"),
-    lifecycle__v: "TMF Document Lifecycle",
-    status__v: targetLifecycleState,
+    type__v: typeV,
+    subtype__v: subtypeV,
+    classification__v: classificationV,
+    lifecycle__v: lifecycleV,
+    status__v: finalState,
     name__v: String(doc.canonicalFileName || doc.originalFileName || "TMF_Record.pdf"),
-    title__v: String(doc.description || doc.artifactName || ""),
+    title__v: String(doc.description || classificationV || ""),
     study__v: studyCode,
     study_country__v: String(doc.country || ""),
     site__v: String(doc.siteNumber || ""),
@@ -180,11 +199,13 @@ async function obtainLiveVeevaSession(cfg: VeevaVaultConfig, overrideSecret?: st
 export async function fileApprovedDocToVeeva(opts: {
   doc: Record<string, unknown>;
   studyCode: string;
+  studyToc?: Array<Record<string, unknown>>;
+  supersedesVaultDocId?: number;
   cfg: VeevaVaultConfig;
   syncedVia: "ui" | "auto_part11" | "mcp";
   overrideSecret?: string;
 }): Promise<VeevaSyncReceipt> {
-  const { doc, studyCode, cfg, syncedVia, overrideSecret } = opts;
+  const { doc, studyCode, studyToc, supersedesVaultDocId, cfg, syncedVia, overrideSecret } = opts;
 
   // Hard GxP Guardrail: Refuse any document without a 21 CFR Part 11 signature or SHA-256 hash!
   const sig = doc.part11Signature as Record<string, unknown> | undefined;
@@ -195,24 +216,50 @@ export async function fileApprovedDocToVeeva(opts: {
 
   // Idempotency check: if already synced with same SHA-256 external_id__v, return existing receipt
   const existingSync = doc.veevaVaultSync as VeevaSyncReceipt | undefined;
-  const mapped = mapRecordToVeevaPayload(doc, studyCode, cfg.targetLifecycleState || "Approved");
+  const mapped = mapRecordToVeevaPayload(doc, studyCode, cfg.targetLifecycleState || "Approved", studyToc);
   if (existingSync && existingSync.synced && existingSync.externalId === mapped.external_id__v) {
     return existingSync;
   }
 
   const dns = normalizeVaultDns(cfg.vaultDns);
   const apiVersion = cfg.apiVersion || "v25.1";
+  const isVersionUpsert = Boolean(supersedesVaultDocId && supersedesVaultDocId > 0);
+  const mcpToolInvoked = isVersionUpsert ? "veeva_create_new_document_version" : "veeva_file_approved_document";
+  const mcpTransactionId = `mcp-tx-${Date.now().toString(36)}-${sha.slice(0, 8)}`;
+
+  // Pull real WORM binary file from Netlify Blobs if available!
+  let wormBytes: ArrayBuffer | null = null;
+  let wormMime = String(doc.mimeType || "application/pdf");
+  try {
+    const store = getStore(WORM_VAULT_STORE);
+    const wormEntry = await store.getWithMetadata(`${studyCode}/${sha}`, { type: "arrayBuffer" });
+    if (wormEntry && wormEntry.data && wormEntry.data.byteLength > 0) {
+      wormBytes = wormEntry.data;
+      if (wormEntry.metadata && (wormEntry.metadata as Record<string, unknown>).mimeType) {
+        wormMime = String((wormEntry.metadata as Record<string, unknown>).mimeType);
+      }
+    }
+  } catch (_e) { /* fallback if blob not yet uploaded */ }
 
   if (cfg.connectionMode === "live") {
     const sessionId = await obtainLiveVeevaSession(cfg, overrideSecret);
     const fd = new FormData();
-    const contentText = String(doc.extractedText || doc.description || mapped.name__v);
-    fd.append("file", new Blob([contentText], { type: "application/pdf" }), mapped.name__v);
+    if (wormBytes) {
+      fd.append("file", new Blob([wormBytes], { type: wormMime }), mapped.name__v);
+    } else {
+      const contentText = String(doc.extractedText || doc.description || mapped.name__v);
+      fd.append("file", new Blob([contentText], { type: "application/pdf" }), mapped.name__v);
+    }
     Object.entries(mapped).forEach(([k, v]) => {
       if (v !== "" && v !== null && v !== undefined) fd.append(k, String(v));
     });
 
-    const resp = await fetch(`https://${dns}/api/${apiVersion}/objects/documents`, {
+    // POST /objects/documents/{id} creates a new version in Veeva Vault; POST /objects/documents creates v1.0
+    const endpoint = isVersionUpsert
+      ? `https://${dns}/api/${apiVersion}/objects/documents/${supersedesVaultDocId}`
+      : `https://${dns}/api/${apiVersion}/objects/documents`;
+
+    const resp = await fetch(endpoint, {
       method: "POST",
       headers: { Authorization: sessionId, Accept: "application/json" },
       body: fd,
@@ -224,7 +271,7 @@ export async function fileApprovedDocToVeeva(opts: {
         : `Veeva Vault POST /objects/documents returned ${resp.status}`;
       throw new Error(msg);
     }
-    const vaultDocId = Number(data.id || 4900);
+    const vaultDocId = Number(data.id || supersedesVaultDocId || 4900);
     return {
       synced: true,
       mode: "live",
@@ -234,14 +281,20 @@ export async function fileApprovedDocToVeeva(opts: {
       vaultDocumentNumber: `VV-ETMF-${String(vaultDocId).padStart(6, "0")}`,
       lifecycleState: mapped.status__v,
       externalId: mapped.external_id__v,
+      mcpTransactionId,
+      mcpToolInvoked,
+      versionAction: isVersionUpsert ? "created_new_version" : "created_document",
+      binaryStreamedFromWorm: Boolean(wormBytes),
       syncedAtUtc: new Date().toISOString(),
       syncedVia,
       mappedFields: mapped,
     };
   }
 
-  // Validated Sandbox Simulator Mode (deterministic ID derived from SHA-256)
-  const numericSeed = parseInt(sha.slice(0, 6), 16) % 89000 + 10000;
+  // Validated Sandbox Simulator Mode (deterministic ID derived from SHA-256 or prior version ID)
+  const numericSeed = isVersionUpsert
+    ? Number(supersedesVaultDocId)
+    : (parseInt(sha.slice(0, 6), 16) % 89000 + 10000);
   return {
     synced: true,
     mode: "sandbox",
@@ -251,9 +304,92 @@ export async function fileApprovedDocToVeeva(opts: {
     vaultDocumentNumber: `VV-ETMF-${String(numericSeed).padStart(6, "0")}`,
     lifecycleState: mapped.status__v,
     externalId: mapped.external_id__v,
+    mcpTransactionId,
+    mcpToolInvoked,
+    versionAction: isVersionUpsert ? "created_new_version" : "created_document",
+    binaryStreamedFromWorm: Boolean(wormBytes),
     syncedAtUtc: new Date().toISOString(),
     syncedVia,
     mappedFields: mapped,
+  };
+}
+
+export async function pullMirroredIndexFromVeeva(opts: {
+  studyCode: string;
+  currentToc: Array<Record<string, unknown>>;
+  cfg: VeevaVaultConfig;
+  overrideSecret?: string;
+}): Promise<{
+  ok: boolean;
+  mode: "sandbox" | "live";
+  vaultDns: string;
+  tocName: string;
+  artifacts: Array<Record<string, unknown>>;
+}> {
+  const { studyCode, currentToc, cfg, overrideSecret } = opts;
+  const dns = normalizeVaultDns(cfg.vaultDns);
+
+  if (cfg.connectionMode === "live") {
+    const vql = `SELECT id, name__v, type__v, subtype__v, classification__v FROM documents WHERE study__v = '${studyCode}' LIMIT 200`;
+    const res = await executeVeevaVqlQuery({ vql, study: { code: studyCode }, cfg, overrideSecret });
+    if (res.data.length > 0) {
+      const byClass = new Map<string, Record<string, unknown>>();
+      currentToc.forEach((a) => byClass.set(String(a.artifactName).toLowerCase(), { ...a, isVeevaMirrored: true }));
+      res.data.forEach((row, idx) => {
+        const cls = String(row.classification__v || row.name__v || "").trim();
+        if (!cls) return;
+        const key = cls.toLowerCase();
+        const existing = byClass.get(key);
+        byClass.set(key, {
+          ...(existing || {
+            artifactNumber: `05.99.${String(idx + 1).padStart(2, "0")}`,
+            zoneId: "05",
+            sectionId: "05.99",
+            shortCode: cls.slice(0, 10).toUpperCase().replace(/[^A-Z0-9]/g, ""),
+            level: "Site",
+            core: true,
+            expires: false,
+          }),
+          zoneName: String(row.type__v || existing?.zoneName || "Site Management"),
+          sectionName: String(row.subtype__v || existing?.sectionName || "General"),
+          artifactName: cls,
+          veevaType: String(row.type__v || existing?.zoneName || "Site Management"),
+          veevaSubtype: String(row.subtype__v || existing?.sectionName || "General"),
+          veevaClassification: cls,
+          veevaLifecycle: "TMF Document Lifecycle",
+          isVeevaMirrored: true,
+        });
+      });
+      return {
+        ok: true,
+        mode: "live",
+        vaultDns: dns,
+        tocName: `Mirrored Veeva Vault Index (${dns} · ${studyCode})`,
+        artifacts: Array.from(byClass.values()),
+      };
+    }
+  }
+
+  // Sandbox / Template Mirrored Veeva Vault Clinical Hierarchy
+  const mirrored = currentToc.map((a) => {
+    const zId = String(a.zoneId || "01").padStart(2, "0");
+    const secId = String(a.sectionId || `${zId}.01`);
+    return {
+      ...a,
+      veevaType: `${zId}. ${String(a.zoneName || "Trial Management")}`,
+      veevaSubtype: `${secId} ${String(a.sectionName || "General")}`,
+      veevaClassification: String(a.artifactName || "Regulatory Document"),
+      veevaLifecycle: "TMF Document Lifecycle",
+      isVeevaMirrored: true,
+    };
+  });
+
+  return {
+    ok: true,
+    mode: "sandbox",
+    vaultDns: dns,
+    tocName: `Mirrored Veeva Vault Clinical eTMF Index (${dns})`,
+    artifacts: mirrored,
   };
 }
 

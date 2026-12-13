@@ -8,6 +8,7 @@ import {
   executeVeevaVqlQuery,
   fileApprovedDocToVeeva,
   mapRecordToVeevaPayload,
+  pullMirroredIndexFromVeeva,
   VeevaVaultConfig,
   verifyMcpBearer,
 } from "./_lib/veeva.mts";
@@ -62,8 +63,84 @@ async function saveStudyData(id: string, code: string, data: Record<string, unkn
 function buildPodiumVeevaMcpServer(actorLabel: string) {
   const server = new McpServer({
     name: "podium-tmf-veeva-mcp",
-    version: "1.1.0",
+    version: "2.1.0",
   });
+
+  server.tool(
+    "veeva_import_study_index_and_edl",
+    "Mirror a study's Veeva Vault Clinical (eTMF) Document Type > Subtype > Classification hierarchy and EDL configuration into Podium TMF so all incoming documents are staged against Veeva's exact taxonomy.",
+    {
+      studyCode: z.string().describe("Protocol study code, e.g. ONC-301"),
+    },
+    async ({ studyCode }) => {
+      const found = await loadStudyByCodeOrId(studyCode);
+      if (!found) return { content: [{ type: "text", text: JSON.stringify({ error: `Study ${studyCode} not found.` }) }] };
+      const cfg = defaultStudyVeevaConfig(found.data);
+      const currentToc = Array.isArray(found.data.tocArtifacts) ? (found.data.tocArtifacts as Array<Record<string, unknown>>) : [];
+      const pulled = await pullMirroredIndexFromVeeva({ studyCode: found.code, currentToc, cfg });
+      found.data.tocArtifacts = pulled.artifacts;
+      found.data.tocName = pulled.tocName;
+      const audit = Array.isArray(found.data.auditTrail) ? (found.data.auditTrail as Record<string, unknown>[]) : [];
+      audit.unshift({
+        id: "aud-mcp-idx-" + Date.now().toString(36),
+        timestampUtc: new Date().toISOString(),
+        actorName: actorLabel,
+        actorEmail: "mcp-gateway@cadenceclinical.com",
+        actorRole: "Veeva Vault MCP Connector",
+        action: "VEEVA_INDEX_MIRRORED",
+        targetName: pulled.tocName,
+        artifactNumber: "INDEX",
+        summary: `Mirrored ${pulled.artifacts.length} Veeva Vault Type > Subtype > Classification definitions from ${pulled.vaultDns} via MCP.`,
+        sha256: "",
+        changes: [],
+      });
+      found.data.auditTrail = audit;
+      await saveStudyData(found.id, found.code, found.data, actorLabel);
+      return {
+        content: [{
+          type: "text",
+          text: JSON.stringify({ ok: true, vaultDns: pulled.vaultDns, tocName: pulled.tocName, artifactCount: pulled.artifacts.length }, null, 2),
+        }],
+      };
+    }
+  );
+
+  server.tool(
+    "veeva_validate_mirrored_classification",
+    "Validate a staged or filed Podium TMF document against the study's mirrored Veeva Vault taxonomy (type__v, subtype__v, classification__v, study__v, study_country__v, site__v) before writing to Veeva Vault. Read-only.",
+    {
+      studyCode: z.string().describe("Protocol study code, e.g. ONC-301"),
+      documentId: z.string().describe("Staged (stg-...) or Filed (tmf-doc-...) document ID"),
+    },
+    async ({ studyCode, documentId }) => {
+      const found = await loadStudyByCodeOrId(studyCode);
+      if (!found) return { content: [{ type: "text", text: JSON.stringify({ error: `Study ${studyCode} not found.` }) }] };
+      const toc = Array.isArray(found.data.tocArtifacts) ? (found.data.tocArtifacts as Array<Record<string, unknown>>) : [];
+      const staging = Array.isArray(found.data.stagingQueue) ? (found.data.stagingQueue as Array<Record<string, unknown>>) : [];
+      const filed = Array.isArray(found.data.filedDocuments) ? (found.data.filedDocuments as Array<Record<string, unknown>>) : [];
+      const stgMatch = staging.find((s) => String(s.id) === documentId);
+      const docMeta = stgMatch ? ((stgMatch.proposed as Record<string, unknown>) || stgMatch) : filed.find((f) => String(f.id) === documentId);
+      if (!docMeta) return { content: [{ type: "text", text: JSON.stringify({ error: `Document ${documentId} not found in Staging or Filed Ledger.` }) }] };
+
+      const cfg = defaultStudyVeevaConfig(found.data);
+      const payload = mapRecordToVeevaPayload(docMeta, found.code, cfg.targetLifecycleState, toc);
+      const missing: string[] = [];
+      if (String(docMeta.level) === "Site" && !payload.site__v) missing.push("site__v");
+      if ((String(docMeta.level) === "Site" || String(docMeta.level) === "Country") && !payload.study_country__v) missing.push("study_country__v");
+      return {
+        content: [{
+          type: "text",
+          text: JSON.stringify({
+            ok: missing.length === 0,
+            readyForVeevaWrite: missing.length === 0 && !stgMatch,
+            awaitingPart11SignOff: Boolean(stgMatch),
+            missingRequiredPicklists: missing,
+            veevaPayload: payload,
+          }, null, 2),
+        }],
+      };
+    }
+  );
 
   server.tool(
     "podium_list_studies_and_queues",
@@ -228,9 +305,14 @@ function buildPodiumVeevaMcpServer(actorLabel: string) {
       }
 
       const cfg = defaultStudyVeevaConfig(found.data);
+      const toc = Array.isArray(found.data.tocArtifacts) ? (found.data.tocArtifacts as Array<Record<string, unknown>>) : [];
+      const priorDoc = doc.supersedesDocId ? filed.find((x) => String(x.id) === String(doc.supersedesDocId)) : undefined;
+      const priorVaultId = Number((priorDoc?.veevaVaultSync as Record<string, unknown> | undefined)?.vaultDocId || 0) || undefined;
       const receipt = await fileApprovedDocToVeeva({
         doc,
         studyCode: found.code,
+        studyToc: toc,
+        supersedesVaultDocId: priorVaultId,
         cfg,
         syncedVia: "mcp",
       });

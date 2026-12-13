@@ -8,6 +8,7 @@ import {
   fileApprovedDocToVeeva,
   hashMcpKey,
   normalizeVaultDns,
+  pullMirroredIndexFromVeeva,
   VeevaVaultConfig,
 } from "./_lib/veeva.mts";
 
@@ -90,14 +91,15 @@ export default async (req: Request, _context: Context) => {
       });
     }
 
-    // 2. File Single or Batch Approved Documents to Veeva Vault
+    // 2. File Single or Batch Approved Documents to Veeva Vault (via MCP-Backed Connector)
     if (path === "/api/veeva/file" && req.method === "POST") {
       if (user.role === "read_only") return jsonResponse({ error: "Read-only users cannot push to Veeva Vault." }, 403);
       const body = (await req.json()) as {
         studyCode: string;
+        studyToc?: Array<Record<string, unknown>>;
         documents: Record<string, unknown>[];
         config: VeevaVaultConfig;
-        syncedVia?: "ui" | "auto_part11";
+        syncedVia?: "ui" | "auto_part11" | "mcp";
         secret?: string;
       };
       const receipts = [];
@@ -105,13 +107,33 @@ export default async (req: Request, _context: Context) => {
         const r = await fileApprovedDocToVeeva({
           doc,
           studyCode: body.studyCode || "STUDY",
+          studyToc: body.studyToc,
+          supersedesVaultDocId: Number(doc.supersedesVaultDocId || 0) || undefined,
           cfg: body.config,
-          syncedVia: body.syncedVia || "ui",
+          syncedVia: body.syncedVia || "mcp",
           overrideSecret: body.secret,
         });
         receipts.push({ documentId: doc.id, receipt: r });
       }
       return jsonResponse({ ok: true, receipts });
+    }
+
+    // 2b. Pull Study TMF Index / Document Hierarchy Directly from Veeva Vault
+    if (path === "/api/veeva/pull-index" && req.method === "POST") {
+      if (user.role === "read_only") return jsonResponse({ error: "Read-only users cannot modify study index." }, 403);
+      const body = (await req.json()) as {
+        studyCode: string;
+        currentToc?: Array<Record<string, unknown>>;
+        config: VeevaVaultConfig;
+        secret?: string;
+      };
+      const pulled = await pullMirroredIndexFromVeeva({
+        studyCode: body.studyCode || "STUDY",
+        currentToc: Array.isArray(body.currentToc) ? body.currentToc : [],
+        cfg: body.config,
+        overrideSecret: body.secret,
+      });
+      return jsonResponse(pulled);
     }
 
     // 3. Execute VQL Query
@@ -179,5 +201,5 @@ export default async (req: Request, _context: Context) => {
 };
 
 export const config: Config = {
-  path: ["/api/veeva/test", "/api/veeva/file", "/api/veeva/vql", "/api/veeva/mcp-keys"],
+  path: ["/api/veeva/test", "/api/veeva/file", "/api/veeva/pull-index", "/api/veeva/vql", "/api/veeva/mcp-keys"],
 };

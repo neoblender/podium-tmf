@@ -7,7 +7,7 @@
   'use strict';
 
   const CADENCE_ADMIN_URL = 'https://cadenceclinical-admin.netlify.app';
-  const LS_STUDIES = 'podium_tmf_studies_v2';
+  const LS_STUDIES = 'podium_tmf_studies_v3';
   const LS_USERS = 'podium_tmf_local_users_v1';
   const LS_SESSION = 'podium_tmf_local_session_v1';
   const LS_SIGNATURES = 'podium_tmf_local_part11_sigs_v1';
@@ -276,11 +276,11 @@
     };
   }
 
-  async function pushDocumentsToVeeva(studyCode, documents, config, syncedVia, secret) {
+  async function pushDocumentsToVeeva(studyCode, documents, config, syncedVia, secret, studyToc) {
     if (mode === 'netlify') {
       return apiFetch('/api/veeva/file', {
         method: 'POST',
-        body: JSON.stringify({ studyCode, documents, config, syncedVia: syncedVia || 'ui', secret: secret || '' }),
+        body: JSON.stringify({ studyCode, studyToc: studyToc || [], documents, config, syncedVia: syncedVia || 'mcp', secret: secret || '' }),
       });
     }
     const ref = window.TMF_REF_MODEL;
@@ -291,8 +291,12 @@
       if (!doc.part11Signature || !doc.sha256) {
         throw new Error('GxP Guardrail Blocked: Document lacks 21 CFR Part 11 signature or SHA-256 hash.');
       }
-      const mapped = ref.mapDiaToVeevaHierarchy(doc, studyCode);
-      const numericSeed = (parseInt(String(doc.sha256).slice(0, 6), 16) % 89000) + 10000;
+      const mapped = ref.mapDiaToVeevaHierarchy(doc, studyCode, studyToc);
+      const isVerUpsert = Boolean(doc.supersedesVaultDocId && Number(doc.supersedesVaultDocId) > 0);
+      const numericSeed = isVerUpsert
+        ? Number(doc.supersedesVaultDocId)
+        : ((parseInt(String(doc.sha256).slice(0, 6), 16) % 89000) + 10000);
+      const finalLifecycle = doc.veevaTargetState || stateV;
       const receipt = {
         synced: true,
         mode: 'sandbox',
@@ -300,15 +304,45 @@
         apiVersion: apiVer,
         vaultDocId: numericSeed,
         vaultDocumentNumber: `VV-ETMF-${String(numericSeed).padStart(6, '0')}`,
-        lifecycleState: stateV,
+        lifecycleState: finalLifecycle,
         externalId: mapped.external_id__v,
+        mcpTransactionId: `mcp-tx-${Date.now().toString(36)}-${String(doc.sha256).slice(0, 8)}`,
+        mcpToolInvoked: isVerUpsert ? 'veeva_create_new_document_version' : 'veeva_file_approved_document',
+        versionAction: isVerUpsert ? 'created_new_version' : 'created_document',
+        binaryStreamedFromWorm: Boolean(doc.binaryStored),
         syncedAtUtc: new Date().toISOString(),
-        syncedVia: syncedVia || 'ui',
-        mappedFields: { ...mapped, status__v: stateV },
+        syncedVia: syncedVia || 'mcp',
+        mappedFields: { ...mapped, status__v: finalLifecycle },
       };
       return { documentId: doc.id, receipt };
     });
     return { ok: true, receipts };
+  }
+
+  async function pullMirroredIndexFromVeeva(studyCode, currentToc, config, secret) {
+    if (mode === 'netlify') {
+      return apiFetch('/api/veeva/pull-index', {
+        method: 'POST',
+        body: JSON.stringify({ studyCode, currentToc: currentToc || [], config, secret: secret || '' }),
+      });
+    }
+    const dns = String((config && config.vaultDns) || 'apexbio-clinical.veevavault.com').replace(/^https?:\/\//i, '').replace(/\/+$/, '');
+    const base = Array.isArray(currentToc) && currentToc.length > 0 ? currentToc : window.TMF_REF_MODEL.cloneDefaultToc();
+    const mirrored = base.map((a) => ({
+      ...a,
+      veevaType: `${String(a.zoneId || '01').padStart(2, '0')}. ${a.zoneName}`,
+      veevaSubtype: `${a.sectionId} ${a.sectionName}`,
+      veevaClassification: a.artifactName,
+      veevaLifecycle: 'TMF Document Lifecycle',
+      isVeevaMirrored: true,
+    }));
+    return {
+      ok: true,
+      mode: 'sandbox',
+      vaultDns: dns,
+      tocName: `Mirrored Veeva Vault Clinical eTMF Index (${dns})`,
+      artifacts: mirrored,
+    };
   }
 
   async function runVeevaVql(vql, study, config, secret) {
@@ -1015,6 +1049,7 @@
     sendSupportMessage,
     testVeevaConnection,
     pushDocumentsToVeeva,
+    pullMirroredIndexFromVeeva,
     runVeevaVql,
     listMcpKeys,
     mintMcpKey,

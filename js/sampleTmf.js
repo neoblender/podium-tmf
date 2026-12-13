@@ -24,12 +24,20 @@
         { siteNumber: '108', institution: 'Pacific Northwest Oncology Center (Seattle)', country: 'USA', piName: 'Dr. Jonathan Sterling, MD' },
         { siteNumber: '202', institution: 'Universitaetsklinikum Heidelberg', country: 'Germany', piName: 'Prof. Dr. Lukas Weber, MD' },
       ],
-      tocName: 'CDISC / DIA TMF Reference Model v3.3.1 (Standard 11-Zone)',
-      tocArtifacts: ref.cloneDefaultToc(),
+      tocName: 'Mirrored Veeva Vault Clinical eTMF Index (apexbio-clinical.veevavault.com)',
+      tocArtifacts: ref.cloneDefaultToc().map((a) => ({
+        ...a,
+        veevaType: `${String(a.zoneId).padStart(2, '0')}. ${a.zoneName}`,
+        veevaSubtype: `${a.sectionId} ${a.sectionName}`,
+        veevaClassification: a.artifactName,
+        veevaLifecycle: 'TMF Document Lifecycle',
+        isVeevaMirrored: true,
+      })),
       alcoaChecks: JSON.parse(JSON.stringify(ref.DEFAULT_ALCOA_CHECKS)),
       customRules: ref.createDefaultStudyCustomRules('ONC-301', 'AURORA-3', 'Apex BioTherapeutics'),
       veevaConfig: {
         enabled: true,
+        operatingMode: 'veeva_mirrored',
         connectionMode: 'sandbox',
         vaultDns: 'apexbio-clinical.veevavault.com',
         apiVersion: 'v25.1',
@@ -1694,10 +1702,14 @@
       auditTrail: [],
     };
 
-    // Pre-stamp Veeva Vault sync receipts on initial central & Site 104 baseline records so Veeva sync & pending delta are both visible out of the box
-    onc301.filedDocuments.slice(0, 10).forEach((d, idx) => {
-      const mapped = ref.mapDiaToVeevaHierarchy(d, 'ONC-301');
-      const vId = 4910 + idx;
+    // Pre-stamp Veeva Vault MCP sync receipts on baseline ONC-301 records (leaving 2 recent items in Pending MCP Write so user can also test 1-click batch sync!)
+    const totalOncDocs = onc301.filedDocuments.length;
+    onc301.filedDocuments.slice(0, Math.max(1, totalOncDocs - 2)).forEach((d, idx) => {
+      const mapped = ref.mapDiaToVeevaHierarchy(d, 'ONC-301', onc301.tocArtifacts);
+      // Share same Vault Doc ID across DOA v1.0 (tmf-doc-1100) and DOA v2.0 (tmf-doc-1101) to reflect Veeva version upsert!
+      const isDoaPair = d.id === 'tmf-doc-1100' || d.id === 'tmf-doc-1101';
+      const vId = isDoaPair ? 4918 : (4910 + idx);
+      const isV2 = d.id === 'tmf-doc-1101';
       d.veevaVaultSync = {
         synced: true,
         mode: 'sandbox',
@@ -1705,11 +1717,15 @@
         apiVersion: 'v25.1',
         vaultDocId: vId,
         vaultDocumentNumber: `VV-ETMF-00${vId}`,
-        lifecycleState: 'Approved',
+        lifecycleState: d.lifecycleStatus === 'Superseded' ? 'Superseded' : 'Approved',
         externalId: mapped.external_id__v,
+        mcpTransactionId: `mcp-tx-onc301-${String(d.sha256 || '').slice(0, 8)}`,
+        mcpToolInvoked: isV2 ? 'veeva_create_new_document_version' : 'veeva_file_approved_document',
+        versionAction: isV2 ? 'created_new_version' : 'created_document',
+        binaryStreamedFromWorm: true,
         syncedAtUtc: d.filedAtUtc,
-        syncedVia: 'auto_part11',
-        mappedFields: { ...mapped, status__v: 'Approved' },
+        syncedVia: 'mcp',
+        mappedFields: { ...mapped, status__v: d.lifecycleStatus === 'Superseded' ? 'Superseded' : 'Approved' },
       };
     });
 

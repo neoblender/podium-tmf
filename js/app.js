@@ -26,20 +26,20 @@
       sub: 'Continuously cross-check site Delegation Logs against Form FDA 1572 Section 1/6, CVs, Medical/Professional Licenses, and GCP Certificates.',
     },
     cabinet: {
-      title: 'Authoritative eTMF Vault — WORM Binary PDFs, Version Lineage & DIA TOC',
-      sub: 'Primary regulated eTMF System of Record: inspect embedded PDFs, verify SHA-256 WORM integrity, trace v1.0 → v2.0 supersession, and customize the 11-zone DIA TOC.',
+      title: 'Mirrored Veeva Vault eTMF Filing Ledger & WORM Audit Repository',
+      sub: 'Every QC-passed, Part 11 approved record filed into Veeva Vault via MCP — preserving Veeva Document #, taxonomy receipt, WORM PDF preview, and end-to-end audit provenance.',
     },
     edl: {
-      title: 'Dynamic Expected Document List (EDL) & Live TMF Inspection Health',
-      sub: 'Auto-generated Trial, Country & Site placeholders with live % Completeness, Contemporaneous Filing Timeliness, and First-Time ALCOA+ Pass Rate.',
+      title: 'Mirrored Veeva Expected Document List (EDL) & Live TMF Health',
+      sub: 'Auto-generated Trial, Country & Site placeholders mirrored from your Veeva Index with % Completeness, Contemporaneous Timeliness, and First-Time ALCOA+ Pass Rate.',
     },
     inspector: {
       title: 'FDA / EMA Regulatory Inspector Room, Unblinded Firewall & CSA Validation',
       sub: 'Enforce Blinded vs. Unblinded security isolation, issue time-boxed Read-Only BIMO Inspector Passes, and execute live FDA CSA (IQ/OQ/PQ) validation tests.',
     },
     veeva: {
-      title: 'Optional External Partner Export Bridge & Remote MCP Server (/mcp)',
-      sub: 'Podium TMF is your primary eTMF Vault of Record — optionally mirror approved subsets to an external partner system or connect AI agents via /mcp.',
+      title: 'Veeva Vault Configuration, Index Mirroring & Remote MCP Filing Connector (/mcp)',
+      sub: 'Mirror your study\'s Veeva Vault index (Type > Subtype > Classification), configure automated MCP filing upon Part 11 sign-off, and manage Streamable HTTP /mcp keys.',
     },
     copilot: {
       title: 'Claude Opus 5.5 — Semantic TMF Search & Cross-Document Intelligence',
@@ -416,9 +416,24 @@
         const edlBadge = document.getElementById('badgeEdlPct');
         if (edlBadge) edlBadge.textContent = `${edl.completenessPct}%`;
       }
+      const veevaMode = isVeevaMirroredMode(study);
+      const totalFiled = (study.filedDocuments || []).length;
       const veevaSyncedCount = (study.filedDocuments || []).filter((d) => d.veevaVaultSync && d.veevaVaultSync.synced).length;
       const veevaBadgeEl = document.getElementById('badgeVeevaCount');
-      if (veevaBadgeEl) veevaBadgeEl.textContent = veevaSyncedCount > 0 ? `${veevaSyncedCount}` : 'Opt';
+      if (veevaBadgeEl) {
+        veevaBadgeEl.textContent = veevaMode ? `${veevaSyncedCount}/${totalFiled}` : 'Opt';
+        veevaBadgeEl.className = 'nav-count ' + (veevaMode ? (veevaSyncedCount === totalFiled ? 'nav-count-emerald' : 'nav-count-amber') : '');
+      }
+      const navCabTitle = document.getElementById('navCabinetTitle');
+      const navCabSub = document.getElementById('navCabinetSub');
+      if (navCabTitle && navCabSub) {
+        navCabTitle.textContent = veevaMode ? 'Mirrored Veeva Ledger' : 'Authoritative eTMF Vault';
+        navCabSub.textContent = veevaMode ? 'Veeva Receipts, PDFs & Lineage' : 'WORM PDFs, Lineage & DIA TOC';
+      }
+      const topTocBtn = document.getElementById('btnTopCustomizeToc');
+      if (topTocBtn) {
+        topTocBtn.textContent = veevaMode ? '🔌 Mirror Veeva Index' : '⚙️ Custom TOC';
+      }
       document.getElementById('badgeAuditCount').textContent = String((study.auditTrail || []).length);
 
       const matrix = window.TMF_API.computeSiteReconciliationMatrix(study);
@@ -1600,6 +1615,9 @@
   const TRACKED_PROPOSED_FIELDS = [
     { key: 'artifactNumber', label: 'TMF Artifact #' },
     { key: 'artifactName', label: 'Artifact Name' },
+    { key: 'veevaType', label: 'Veeva Type (type__v)' },
+    { key: 'veevaSubtype', label: 'Veeva Subtype (subtype__v)' },
+    { key: 'veevaClassification', label: 'Veeva Classification (classification__v)' },
     { key: 'level', label: 'Filing Level' },
     { key: 'canonicalFileName', label: 'Canonical File Name' },
     { key: 'description', label: 'Document Description' },
@@ -1657,8 +1675,20 @@
       state.stagingDraft = { ...JSON.parse(JSON.stringify(sel.proposed)), _sourceId: sel.id };
     }
     const draft = state.stagingDraft;
-    const diffs = computeProposedDiffs(sel.proposed, draft);
     const toc = study.tocArtifacts || window.TMF_REF_MODEL.DEFAULT_DIA_ARTIFACTS;
+    const vCfg = ensureStudyVeevaConfig(study);
+    const veevaMode = isVeevaMirroredMode(study);
+    const matchedArt = toc.find((a) => a.artifactNumber === draft.artifactNumber);
+    if (!draft.veevaType) draft.veevaType = (matchedArt && matchedArt.veevaType) || draft.zoneName;
+    if (!draft.veevaSubtype) draft.veevaSubtype = (matchedArt && matchedArt.veevaSubtype) || draft.sectionName;
+    if (!draft.veevaClassification) draft.veevaClassification = (matchedArt && matchedArt.veevaClassification) || draft.artifactName;
+    if (!draft.veevaTargetState) draft.veevaTargetState = vCfg.targetLifecycleState || 'Approved';
+    if (!sel.proposed.veevaType) sel.proposed.veevaType = (matchedArt && matchedArt.veevaType) || sel.proposed.zoneName;
+    if (!sel.proposed.veevaSubtype) sel.proposed.veevaSubtype = (matchedArt && matchedArt.veevaSubtype) || sel.proposed.sectionName;
+    if (!sel.proposed.veevaClassification) sel.proposed.veevaClassification = (matchedArt && matchedArt.veevaClassification) || sel.proposed.artifactName;
+
+    const veevaPreview = window.TMF_REF_MODEL.mapDiaToVeevaHierarchy({ ...draft, sha256: sel.sha256 }, study.code, toc);
+    const diffs = computeProposedDiffs(sel.proposed, draft);
 
     root.innerHTML = `
       <div class="split-layout">
@@ -1667,7 +1697,7 @@
           <div class="card-header">
             <div>
               <h2 class="card-title">✅ Ready Queue (${queue.length})</h2>
-              <p class="card-sub">ALCOA+ QC passed — awaiting approval</p>
+              <p class="card-sub">ALCOA+ QC passed — staged for ${veevaMode ? 'Veeva MCP filing' : 'eTMF filing'}</p>
             </div>
             ${queue.length > 1 ? `<button type="button" id="btnBatchFileAll" class="btn btn-emerald btn-sm">⚡ Batch File All (${queue.length})</button>` : ''}
           </div>
@@ -1680,7 +1710,7 @@
                     <span class="badge badge-indigo badge-mono">${esc(item.proposed.artifactNumber)}</span>
                   </div>
                   <div style="font-weight:700;font-size:12.8px;word-break:break-word">${esc(item.originalFileName)}</div>
-                  <div style="font-size:11.5px;color:#0f766e;font-weight:600;margin-top:3px">→ ${esc(item.proposed.zoneName)} · ${esc(item.proposed.level)}</div>
+                  <div style="font-size:11.5px;color:#0f766e;font-weight:600;margin-top:3px">→ ${esc(item.proposed.veevaClassification || item.proposed.artifactName)} · ${esc(item.proposed.level)}</div>
                 </div>
               `).join('')}
             </div>
@@ -1705,7 +1735,7 @@
             ${diffs.length > 0 ? `
               <div style="background:#fffbeb;border:1.5px solid #f59e0b;border-radius:10px;padding:11px 14px;margin-bottom:14px">
                 <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
-                  <strong style="color:#92400e;font-size:12.8px">✎ User Metadata Amendments (${diffs.length} field${diffs.length === 1 ? '' : 's'} modified from AI proposal — will be logged in 21 CFR Part 11 Audit Trail)</strong>
+                  <strong style="color:#92400e;font-size:12.8px">✎ User Metadata Amendments (${diffs.length} field${diffs.length === 1 ? '' : 's'} modified from AI proposal — logged in 21 CFR Part 11 Audit Trail)</strong>
                   <button type="button" id="btnRevertStagingEdits" class="btn btn-outline btn-sm">↺ Revert to AI Proposal</button>
                 </div>
                 <div style="display:flex;flex-direction:column;gap:4px">
@@ -1714,36 +1744,57 @@
               </div>
             ` : `
               <div style="background:#f0fdf4;border:1px solid #bbf7d0;border-radius:10px;padding:10px 14px;margin-bottom:14px;font-size:12.5px;color:#166534">
-                ✨ <strong>All AI-Proposed Assignments Active.</strong> Click <strong>Accept All &amp; File to eTMF</strong> below, or modify any classification, naming, or metadata field inline.
+                ✨ <strong>Staged Against ${esc(study.tocName)}.</strong> Click <strong>${veevaMode ? `Approve & File to Veeva Vault via MCP` : `Accept All & File to eTMF`}</strong> below, or amend any classification, Veeva picklist, or metadata field inline.
               </div>
             `}
 
-            <!-- TMF Index / TOC Placement -->
+            <!-- TMF Index / Mirrored Veeva TOC Placement -->
             <div class="grid-2">
               <label class="field">
-                <span>TMF Index / TOC Artifact # &amp; Classification *</span>
+                <span>Mirrored Study Index Artifact # &amp; Classification *</span>
                 <select id="stgArtifactSelect" class="${draft.artifactNumber !== sel.proposed.artifactNumber ? 'modified-field' : ''}">
                   ${toc.map((a) => `
                     <option value="${esc(a.artifactNumber)}" ${a.artifactNumber === draft.artifactNumber ? 'selected' : ''}>
-                      ${esc(a.artifactNumber)} — ${esc(a.artifactName)} (Zone ${esc(a.zoneId)} · ${esc(a.level)})
+                      ${esc(a.artifactNumber)} — ${esc(a.veevaClassification || a.artifactName)} (${esc(a.veevaType || 'Zone ' + a.zoneId)} · ${esc(a.level)})
                     </option>
                   `).join('')}
                 </select>
               </label>
               <label class="field">
-                <span>TMF Filing Level *</span>
+                <span>TMF / Veeva Owning Scope Level *</span>
                 <select id="stgLevelSelect" class="${draft.level !== sel.proposed.level ? 'modified-field' : ''}">
-                  <option value="Trial" ${draft.level === 'Trial' ? 'selected' : ''}>Trial Level (Central)</option>
-                  <option value="Country" ${draft.level === 'Country' ? 'selected' : ''}>Country Level</option>
-                  <option value="Site" ${draft.level === 'Site' ? 'selected' : ''}>Site Level</option>
+                  <option value="Trial" ${draft.level === 'Trial' ? 'selected' : ''}>Study Level (Trial Central)</option>
+                  <option value="Country" ${draft.level === 'Country' ? 'selected' : ''}>Study Country Level</option>
+                  <option value="Site" ${draft.level === 'Site' ? 'selected' : ''}>Study Site Level</option>
                 </select>
               </label>
             </div>
 
-            <div style="background:#f8fafc;border:1px solid var(--border);border-radius:9px;padding:9px 12px;margin-bottom:12px;font-size:12px;color:#334155">
-              <div><strong>Filing Path:</strong> Zone ${esc(draft.zoneId)} (<em>${esc(draft.zoneName)}</em>) → Section ${esc(draft.sectionId)} (<em>${esc(draft.sectionName)}</em>) → Artifact <strong>${esc(draft.artifactNumber)} ${esc(draft.artifactName)}</strong></div>
-              <div style="margin-top:4px;color:#0f766e">
-                <strong>🔌 Veeva Vault eTMF Mapping:</strong> <code>type__v="${esc(draft.zoneName)}"</code> → <code>subtype__v="${esc(draft.sectionName)}"</code> → <code>classification__v="${esc(draft.artifactName)}"</code> · <code>external_id__v="PTMF-${esc(study.code)}-${esc(sel.sha256.slice(0, 16))}"</code>
+            <!-- Editable Mirrored Veeva Vault 3-Tier Taxonomy & Pre-Flight MCP Validator -->
+            <div style="background:linear-gradient(135deg,#f0fdfa 0%,#eff6ff 100%);border:1px solid ${veevaPreview.validationReady ? '#99f6e4' : '#f59e0b'};border-radius:10px;padding:11px 14px;margin-bottom:12px;font-size:12px;color:#0f172a">
+              <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;margin-bottom:8px">
+                <strong style="color:#0f766e">🔌 Mirrored Veeva Vault eTMF Target Payload (<code>${esc(vCfg.vaultDns)}</code> · MCP Tool: <code>veeva_file_approved_document</code>)</strong>
+                ${veevaPreview.validationReady
+                  ? `<span class="badge badge-emerald">✓ All Required Veeva Picklists Valid</span>`
+                  : `<span class="badge badge-amber">⚠️ Missing: ${esc(veevaPreview.missingRequiredFields.join(', '))}</span>`}
+              </div>
+              <div class="grid-3" style="margin-bottom:6px">
+                <label class="field" style="margin-bottom:0">
+                  <span>Veeva <code>type__v</code></span>
+                  <input type="text" id="stgVeevaType" value="${esc(draft.veevaType || '')}" style="background:#fff;font-size:11.8px" />
+                </label>
+                <label class="field" style="margin-bottom:0">
+                  <span>Veeva <code>subtype__v</code></span>
+                  <input type="text" id="stgVeevaSubtype" value="${esc(draft.veevaSubtype || '')}" style="background:#fff;font-size:11.8px" />
+                </label>
+                <label class="field" style="margin-bottom:0">
+                  <span>Veeva <code>classification__v</code></span>
+                  <input type="text" id="stgVeevaClassification" value="${esc(draft.veevaClassification || '')}" style="background:#fff;font-size:11.8px" />
+                </label>
+              </div>
+              <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;font-size:11.3px;color:#334155">
+                <span><strong>Idempotent External ID:</strong> <code>${esc(veevaPreview.external_id__v)}</code> · <strong>Version:</strong> <code>v${veevaPreview.major_version_number__v}.${veevaPreview.minor_version_number__v}</code></span>
+                <span><strong>Target Vault State:</strong> <code>${esc(vCfg.targetLifecycleState || 'Approved')}</code></span>
               </div>
             </div>
 
@@ -1826,9 +1877,13 @@
             <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;padding-top:12px;border-top:1px solid var(--border)">
               <button type="button" id="btnSendStagingToHolding" class="btn btn-rose-soft btn-sm">🛑 Flag Issue &amp; Move to Holding Pen</button>
               <button type="button" id="btnApproveAndFile" class="btn ${diffs.length > 0 ? 'btn-primary' : 'btn-emerald'}">
-                ${diffs.length > 0
-                  ? `🔏 Approve ${diffs.length} Amendment${diffs.length === 1 ? '' : 's'} &amp; File to eTMF (21 CFR Part 11)`
-                  : '✓ Accept All Proposed Assignments &amp; File to eTMF (21 CFR Part 11)'}
+                ${veevaMode
+                  ? (diffs.length > 0
+                    ? `🔌 Approve ${diffs.length} Amendment${diffs.length === 1 ? '' : 's'} &amp; File to Veeva Vault via MCP (Part 11)`
+                    : '🔌 Approve &amp; File to Veeva Vault via MCP (21 CFR Part 11)')
+                  : (diffs.length > 0
+                    ? `🔏 Approve ${diffs.length} Amendment${diffs.length === 1 ? '' : 's'} &amp; File to eTMF (21 CFR Part 11)`
+                    : '✓ Accept All Proposed Assignments &amp; File to eTMF (21 CFR Part 11)')}
               </button>
             </div>
           </div>
@@ -1855,11 +1910,20 @@
         draft.sectionId = artObj.sectionId;
         draft.sectionName = artObj.sectionName;
         draft.artifactName = artObj.artifactName;
+        draft.veevaType = artObj.veevaType || artObj.zoneName;
+        draft.veevaSubtype = artObj.veevaSubtype || artObj.sectionName;
+        draft.veevaClassification = artObj.veevaClassification || artObj.artifactName;
         draft.shortCode = artObj.shortCode;
         draft.level = artObj.level;
         rebuildName = true;
       } else {
         draft.level = document.getElementById('stgLevelSelect').value;
+        const vtEl = document.getElementById('stgVeevaType');
+        const vsEl = document.getElementById('stgVeevaSubtype');
+        const vcEl = document.getElementById('stgVeevaClassification');
+        if (vtEl) draft.veevaType = vtEl.value.trim();
+        if (vsEl) draft.veevaSubtype = vsEl.value.trim();
+        if (vcEl) draft.veevaClassification = vcEl.value.trim();
       }
 
       draft.description = document.getElementById('stgDescription').value;
@@ -1906,7 +1970,7 @@
     ['stgArtifactSelect', 'stgLevelSelect', 'stgSiteNumber', 'stgDocDate', 'stgExpDate', 'stgBlindingSelect'].forEach((id) => {
       document.getElementById(id)?.addEventListener('change', () => syncDraftFromInputs(id === 'stgArtifactSelect'));
     });
-    ['stgCanonicalName', 'stgDescription', 'stgCountry', 'stgPiName', 'stgPersonName', 'stgPersonRole', 'stgVersion'].forEach((id) => {
+    ['stgCanonicalName', 'stgDescription', 'stgCountry', 'stgPiName', 'stgPersonName', 'stgPersonRole', 'stgVersion', 'stgVeevaType', 'stgVeevaSubtype', 'stgVeevaClassification'].forEach((id) => {
       document.getElementById(id)?.addEventListener('change', () => syncDraftFromInputs(false));
     });
 
@@ -2003,6 +2067,7 @@
     if (!study.veevaConfig) {
       study.veevaConfig = {
         enabled: true,
+        operatingMode: 'veeva_mirrored',
         connectionMode: 'sandbox',
         vaultDns: 'apexbio-clinical.veevavault.com',
         apiVersion: 'v25.1',
@@ -2012,12 +2077,23 @@
         autoPushOnPart11Sign: true,
       };
     }
+    if (!study.veevaConfig.operatingMode) {
+      study.veevaConfig.operatingMode = 'veeva_mirrored';
+    }
     return study.veevaConfig;
+  }
+
+  function isVeevaMirroredMode(study) {
+    if (!study) return true;
+    const cfg = ensureStudyVeevaConfig(study);
+    return cfg.operatingMode !== 'standalone_vault';
   }
 
   async function finalizeFilingToCabinet(study, stgItem, finalMeta, diffs, sig, reasonNote, skipSaveRender, pushToVeeva) {
     if (!assertWritable()) return;
     study.stagingQueue = study.stagingQueue.filter((s) => s.id !== stgItem.id);
+    const toc = study.tocArtifacts || window.TMF_REF_MODEL.DEFAULT_DIA_ARTIFACTS;
+    const matchedToc = toc.find((a) => a.artifactNumber === finalMeta.artifactNumber);
     const filedRecord = {
       id: 'tmf-doc-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 5),
       originalFileName: stgItem.originalFileName,
@@ -2028,6 +2104,9 @@
       sectionId: finalMeta.sectionId,
       sectionName: finalMeta.sectionName,
       artifactName: finalMeta.artifactName,
+      veevaType: finalMeta.veevaType || (matchedToc && matchedToc.veevaType) || finalMeta.zoneName,
+      veevaSubtype: finalMeta.veevaSubtype || (matchedToc && matchedToc.veevaSubtype) || finalMeta.sectionName,
+      veevaClassification: finalMeta.veevaClassification || (matchedToc && matchedToc.veevaClassification) || finalMeta.artifactName,
       shortCode: finalMeta.shortCode,
       level: finalMeta.level,
       lifecycleStatus: 'Effective',
@@ -2070,11 +2149,17 @@
     if (window.TMF_VAULT_ENGINE) {
       supersededList = window.TMF_VAULT_ENGINE.applyVersionSupersession(study, filedRecord);
       if (supersededList.length > 0) {
+        const priorDoc = filedRecord.supersedesDocId
+          ? (study.filedDocuments || []).find((d) => d.id === filedRecord.supersedesDocId)
+          : null;
+        if (priorDoc && priorDoc.veevaVaultSync && priorDoc.veevaVaultSync.vaultDocId) {
+          filedRecord.supersedesVaultDocId = priorDoc.veevaVaultSync.vaultDocId;
+        }
         appendAuditEvent(study, {
           actorName: sig.printedName,
           actorEmail: sig.email,
           actorRole: sig.role,
-          action: 'VERSION_SUPERSEDED',
+          action: 'DOCUMENT_SUPERSEDED',
           targetName: filedRecord.canonicalFileName,
           artifactNumber: filedRecord.artifactNumber,
           summary: `Filing v${filedRecord.version} automatically transitioned prior effective version(s) [${supersededList.join(', ')}] to SUPERSEDED with permanent lineage links.`,
@@ -2091,8 +2176,8 @@
       targetName: filedRecord.canonicalFileName,
       artifactNumber: filedRecord.artifactNumber,
       summary: diffs.length > 0
-        ? `Amended ${diffs.length} AI-proposed field(s)${reasonNote ? ` (Reason: "${reasonNote}")` : ''} and filed to Zone ${filedRecord.zoneId} · ${filedRecord.artifactNumber}.`
-        : `Accepted all AI-proposed assignments and filed "${filedRecord.canonicalFileName}" to Zone ${filedRecord.zoneId} · ${filedRecord.artifactNumber}.`,
+        ? `Amended ${diffs.length} AI-proposed field(s)${reasonNote ? ` (Reason: "${reasonNote}")` : ''} and approved "${filedRecord.canonicalFileName}" (${filedRecord.veevaType} > ${filedRecord.veevaClassification}).`
+        : `Accepted all AI-proposed assignments and approved "${filedRecord.canonicalFileName}" (${filedRecord.veevaType} > ${filedRecord.veevaClassification}).`,
       sha256: filedRecord.sha256,
       signatureMeaning: sig.meaning,
       changes: diffs,
@@ -2101,23 +2186,29 @@
     if (pushToVeeva) {
       try {
         const vCfg = ensureStudyVeevaConfig(study);
-        const vRes = await window.TMF_API.pushDocumentsToVeeva(study.code, [filedRecord], vCfg, 'auto_part11');
+        const vRes = await window.TMF_API.pushDocumentsToVeeva(study.code, [filedRecord], vCfg, 'mcp', '', toc);
         if (vRes && Array.isArray(vRes.receipts) && vRes.receipts[0]) {
-          filedRecord.veevaVaultSync = vRes.receipts[0].receipt;
+          const rcp = vRes.receipts[0].receipt;
+          filedRecord.veevaVaultSync = rcp;
+          delete filedRecord.veevaSyncPendingRetry;
           appendAuditEvent(study, {
             actorName: sig.printedName,
             actorEmail: sig.email,
-            actorRole: 'Veeva Vault Auto-Filing Connector',
-            action: 'VEEVA_VAULT_FILED',
+            actorRole: 'Veeva Vault MCP Filing Connector',
+            action: 'VEEVA_VAULT_FILED_VIA_MCP',
             targetName: filedRecord.canonicalFileName,
             artifactNumber: filedRecord.artifactNumber,
-            summary: `Synchronized Part 11 approved record to Veeva Vault (${filedRecord.veevaVaultSync.vaultDns} · ${filedRecord.veevaVaultSync.vaultDocumentNumber} · state="${filedRecord.veevaVaultSync.lifecycleState}").`,
+            summary: `MCP Tool "${rcp.mcpToolInvoked}" (${rcp.mcpTransactionId}) wrote WORM binary & mirrored metadata to Veeva Vault (${rcp.vaultDns} · ${rcp.vaultDocumentNumber} · ${rcp.mappedFields.type__v} > ${rcp.mappedFields.classification__v} · state="${rcp.lifecycleState}").`,
             sha256: filedRecord.sha256,
-            signatureMeaning: 'Auto-Pushed Approved Record to Veeva Vault eTMF',
+            signatureMeaning: 'Approved & Filed to Veeva Vault eTMF via MCP Connector',
           });
         }
       } catch (vErr) {
-        showToast(`Filed in Podium TMF, but Veeva push deferred: ${vErr.message}`, 'warning');
+        filedRecord.veevaSyncPendingRetry = {
+          failedAtUtc: new Date().toISOString(),
+          error: vErr.message || 'Veeva Vault MCP write deferred',
+        };
+        showToast(`⏳ Part 11 approval saved — queued in Retry Veeva MCP Write (${vErr.message})`, 'warning');
       }
     }
 
@@ -2127,7 +2218,7 @@
       renderAll();
       showToast(
         filedRecord.veevaVaultSync
-          ? `🔏 Filed "${filedRecord.canonicalFileName}" & synced to Veeva Vault (${filedRecord.veevaVaultSync.vaultDocumentNumber})!`
+          ? `🔌 Filed in Veeva Vault via MCP as ${filedRecord.veevaVaultSync.vaultDocumentNumber} (Audit Trail & WORM record retained in Podium TMF)!`
           : `🔏 Filed "${filedRecord.canonicalFileName}" into eTMF Zone ${filedRecord.zoneId} (${filedRecord.artifactNumber})!`
       );
     }
@@ -2181,12 +2272,17 @@
           </label>
         ` : ''}
 
-        ${allowVeevaPush && vCfg ? `
+        ${allowVeevaPush && vCfg ? (isVeevaMirroredMode(activeStudy) ? `
+          <label style="display:flex;align-items:center;gap:9px;background:#ecfdf5;border:1.5px solid #10b981;border-radius:9px;padding:10px 12px;margin-bottom:12px;cursor:pointer;font-size:12px;color:#065f46">
+            <input type="checkbox" id="p11PushVeevaCb" ${vCfg.autoPushOnPart11Sign !== false ? 'checked' : ''} />
+            <span><strong>🔌 Write to Veeva Vault via MCP Connector (<code>${esc(vCfg.vaultDns)}</code>):</strong> Stream WORM binary PDF + mirrored Veeva taxonomy to Veeva Vault &amp; store Veeva Document # receipt + Part 11 audit trail in Podium TMF</span>
+          </label>
+        ` : `
           <label style="display:flex;align-items:center;gap:9px;background:#f8fafc;border:1px solid var(--border);border-radius:9px;padding:10px 12px;margin-bottom:12px;cursor:pointer;font-size:12px;color:#334155">
             <input type="checkbox" id="p11PushVeevaCb" />
-            <span><strong>📤 Optional Partner Export:</strong> Also mirror a copy to external partner endpoint (<code>${esc(vCfg.vaultDns)}</code>) — <em>Podium TMF Authoritative Vault stores the primary WORM PDF record regardless</em></span>
+            <span><strong>📤 Optional Partner Export:</strong> Also mirror a copy to external Vault endpoint (<code>${esc(vCfg.vaultDns)}</code>)</span>
           </label>
-        ` : ''}
+        `) : ''}
 
         <div class="grid-2">
           <label class="field">
@@ -2544,6 +2640,10 @@
     });
 
     const expiringCount = effectiveDocs.filter((d) => d.expirationDate && d.expirationDate <= soon90Iso).length;
+    const veevaMode = isVeevaMirroredMode(study);
+    const vCfg = ensureStudyVeevaConfig(study);
+    const veevaSyncedCount = filed.filter((d) => d.veevaVaultSync && d.veevaVaultSync.synced).length;
+    const pendingVeevaDocs = filed.filter((d) => !d.veevaVaultSync || !d.veevaVaultSync.synced);
 
     const q = state.cabinetSearch.trim().toLowerCase();
     const visibleDocs = filed.filter((d) => {
@@ -2555,9 +2655,10 @@
       if (state.cabinetExpiryFilter === 'EXPIRING_90' && (!d.expirationDate || d.expirationDate > soon90Iso)) return false;
       if (q) {
         const redactedForSearch = d.blindingAccess === 'unblinded' && !unblindedAllowed;
+        const syncDocNum = (d.veevaVaultSync && d.veevaVaultSync.vaultDocumentNumber) || '';
         const hay = redactedForSearch
           ? `unblinded restricted zone ${d.zoneId} ${d.artifactNumber}`.toLowerCase()
-          : `${d.canonicalFileName} ${d.originalFileName} ${d.artifactNumber} ${d.artifactName} ${d.description} ${d.personName} ${d.piName} ${d.siteNumber} ${d.country}`.toLowerCase();
+          : `${d.canonicalFileName} ${d.originalFileName} ${d.artifactNumber} ${d.artifactName} ${d.veevaClassification || ''} ${syncDocNum} ${d.description} ${d.personName} ${d.piName} ${d.siteNumber} ${d.country}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
@@ -2565,17 +2666,17 @@
 
     root.innerHTML = `
       <div class="kpi-row">
-        <div class="kpi-card accent-indigo">
-          <div class="kpi-label">Authoritative WORM Records</div>
-          <div class="kpi-val">${effectiveDocs.length} <span style="font-size:13px;font-weight:600;color:#64748b">Effective</span></div>
-          <div class="kpi-sub">${supersededDocs.length} historical superseded · 100% SHA-256 WORM</div>
+        <div class="kpi-card accent-emerald">
+          <div class="kpi-label">${veevaMode ? 'Filed in Veeva Vault via MCP' : 'Authoritative WORM Records'}</div>
+          <div class="kpi-val">${veevaMode ? `${veevaSyncedCount} / ${filed.length}` : effectiveDocs.length}</div>
+          <div class="kpi-sub">${veevaMode ? `${esc(vCfg.vaultDns)} · ${pendingVeevaDocs.length} pending MCP write` : `${supersededDocs.length} historical superseded · 100% SHA-256 WORM`}</div>
         </div>
         <div class="kpi-card accent-teal">
-          <div class="kpi-label">Active TMF Reference Model</div>
+          <div class="kpi-label">Mirrored Study Index / TOC</div>
           <div class="kpi-val">${toc.length}</div>
           <div class="kpi-sub">${esc(study.tocName)}</div>
         </div>
-        <div class="kpi-card ${unblindedAllowed ? 'accent-emerald' : 'accent-rose'}">
+        <div class="kpi-card ${unblindedAllowed ? 'accent-indigo' : 'accent-rose'}">
           <div class="kpi-label">Unblinded Security Firewall</div>
           <div class="kpi-val">${unblindedCount} <span style="font-size:13px;font-weight:600">Restricted</span></div>
           <div class="kpi-sub">${unblindedAllowed ? '🔓 Visible under Unblinded Clearance' : '🔒 Redacted for Blinded Team / Auditor'}</div>
@@ -2587,20 +2688,29 @@
         </div>
       </div>
 
+      ${veevaMode && pendingVeevaDocs.length > 0 && !isInspectorReadOnly() ? `
+        <div style="background:#fffbeb;border:1.5px solid #f59e0b;border-radius:12px;padding:11px 16px;margin-bottom:14px;display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap">
+          <div style="font-size:12.5px;color:#92400e">
+            <strong>⏳ ${pendingVeevaDocs.length} Part 11 Approved Record${pendingVeevaDocs.length === 1 ? '' : 's'} Ready to Write to Veeva Vault (<code>${esc(vCfg.vaultDns)}</code>)</strong> — Approved &amp; cryptographically locked in Podium TMF; click to execute MCP batch filing.
+          </div>
+          <button type="button" id="btnCabinetRetryVeevaBatch" class="btn btn-emerald btn-sm">🔌 Write All ${pendingVeevaDocs.length} Approved Record${pendingVeevaDocs.length === 1 ? '' : 's'} to Veeva via MCP</button>
+        </div>
+      ` : ''}
+
       <div class="cabinet-layout">
-        <!-- Left 11-Zone DIA / Custom TOC Tree -->
+        <!-- Left 11-Zone DIA / Mirrored Veeva Index Tree -->
         <div class="card">
           <div class="card-header">
             <div>
-              <h2 class="card-title">🏛️ Authoritative TMF TOC</h2>
+              <h2 class="card-title">${veevaMode ? '🔌 Mirrored Veeva Index' : '🏛️ Authoritative TMF TOC'}</h2>
               <p class="card-sub">${esc(study.tocName)}</p>
             </div>
-            ${isInspectorReadOnly() ? '' : `<button type="button" id="btnOpenTocManager" class="btn btn-primary btn-sm">⚙️ Customize</button>`}
+            ${isInspectorReadOnly() ? '' : `<button type="button" id="btnOpenTocManager" class="btn btn-primary btn-sm">🔌 Upload / Mirror</button>`}
           </div>
           <div class="card-body">
             <div class="zone-tree">
               <button type="button" class="zone-node ${state.cabinetZoneFilter === 'ALL' ? 'active' : ''}" data-zone-pick="ALL">
-                <span>🌐 All Authorized Zones</span>
+                <span>🌐 All Mirrored Types / Zones</span>
                 <span class="badge badge-indigo">${filed.length}</span>
               </button>
               ${zones.map((z) => `
@@ -2617,17 +2727,17 @@
         <div class="card">
           <div class="card-header">
             <div>
-              <h2 class="card-title">Authoritative eTMF Vault of Record (${visibleDocs.length} of ${filed.length} shown)</h2>
-              <p class="card-sub">Click any record to open its embedded WORM PDF-1.4 viewer, verify bit-level SHA-256 integrity, inspect v1.0 → v2.0 lineage &amp; download its 21 CFR Part 11 Certificate.</p>
+              <h2 class="card-title">${veevaMode ? `Mirrored Veeva eTMF Filing Ledger (${visibleDocs.length} of ${filed.length} shown)` : `Authoritative eTMF Vault of Record (${visibleDocs.length} of ${filed.length} shown)`}</h2>
+              <p class="card-sub">Click any record to inspect its Veeva Vault MCP Filing Receipt, embedded WORM PDF-1.4 preview, SHA-256 verification, v1.0 → v2.0 lineage &amp; 21 CFR Part 11 signature.</p>
             </div>
             <div style="display:flex;gap:8px;flex-wrap:wrap">
               <button type="button" id="btnExportCabinetZip" class="btn btn-primary btn-sm">📦 Export 25-Yr Archive (.zip)</button>
-              <button type="button" id="btnExportCabinetCsv" class="btn btn-outline btn-sm">⬇ Index (.csv)</button>
+              <button type="button" id="btnExportCabinetCsv" class="btn btn-outline btn-sm">⬇ Ledger (.csv)</button>
             </div>
           </div>
           <div class="card-body">
             <div style="display:grid;grid-template-columns:2fr 1fr 1fr 1fr 1fr;gap:8px;margin-bottom:14px">
-              <input type="text" id="cabSearchInput" value="${esc(state.cabinetSearch)}" placeholder="Search filename, artifact #, PI/Sub-I, site, description..." style="padding:8px 11px;border:1px solid #cbd5e1;border-radius:8px" />
+              <input type="text" id="cabSearchInput" value="${esc(state.cabinetSearch)}" placeholder="Search Veeva Doc # (VV-ETMF-...), filename, artifact #, PI/Sub-I, site..." style="padding:8px 11px;border:1px solid #cbd5e1;border-radius:8px" />
               <select id="cabLifecycleSelect" style="padding:8px;border:1px solid #cbd5e1;border-radius:8px">
                 <option value="ALL" ${state.cabinetLifecycleFilter === 'ALL' ? 'selected' : ''}>Versions: All</option>
                 <option value="EFFECTIVE" ${state.cabinetLifecycleFilter === 'EFFECTIVE' ? 'selected' : ''}>✓ Effective Only</option>
@@ -2635,7 +2745,7 @@
               </select>
               <select id="cabLevelSelect" style="padding:8px;border:1px solid #cbd5e1;border-radius:8px">
                 <option value="ALL" ${state.cabinetLevelFilter === 'ALL' ? 'selected' : ''}>Level: All</option>
-                <option value="Trial" ${state.cabinetLevelFilter === 'Trial' ? 'selected' : ''}>Trial Level</option>
+                <option value="Trial" ${state.cabinetLevelFilter === 'Trial' ? 'selected' : ''}>Study Level</option>
                 <option value="Country" ${state.cabinetLevelFilter === 'Country' ? 'selected' : ''}>Country Level</option>
                 <option value="Site" ${state.cabinetLevelFilter === 'Site' ? 'selected' : ''}>Site Level</option>
               </select>
@@ -2654,10 +2764,10 @@
                 <thead>
                   <tr>
                     <th>Artifact #</th>
-                    <th>Canonical WORM Record &amp; Version Lineage</th>
+                    <th>Approved Record &amp; Mirrored Veeva Taxonomy</th>
                     <th>Scope / Site</th>
                     <th>Lifecycle &amp; Dates</th>
-                    <th>WORM Vault &amp; Part 11 Seal</th>
+                    <th>Veeva MCP Receipt &amp; Part 11</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -2686,6 +2796,8 @@
                     const isSuperseded = d.lifecycleStatus === 'Superseded';
                     const expSoon = !isSuperseded && d.expirationDate && d.expirationDate <= soon90Iso;
                     const expired = !isSuperseded && d.expirationDate && d.expirationDate < todayIso;
+                    const sync = d.veevaVaultSync;
+                    const vHierarchy = window.TMF_REF_MODEL.mapDiaToVeevaHierarchy(d, study.code, toc);
                     return `
                       <tr style="cursor:pointer;${isSuperseded ? 'opacity:0.78;background:#fafafa;' : ''}" data-inspect-filed="${esc(d.id)}">
                         <td>
@@ -2697,7 +2809,8 @@
                             <strong style="font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12.2px;color:${isSuperseded ? '#64748b;text-decoration:line-through' : '#0f766e'}">${esc(d.canonicalFileName)}</strong>
                             ${d.blindingAccess === 'unblinded' ? `<span class="badge badge-rose">🔒 Unblinded</span>` : ''}
                           </div>
-                          <div style="font-size:12px;color:#334155;margin-top:2px">${esc(d.description)}</div>
+                          <div style="font-size:11.4px;color:#0369a1;margin-top:2px">🔌 ${esc(vHierarchy.type__v)} &rsaquo; ${esc(vHierarchy.subtype__v)} &rsaquo; <strong>${esc(vHierarchy.classification__v)}</strong></div>
+                          <div style="font-size:11.8px;color:#334155;margin-top:2px">${esc(d.description)}</div>
                           ${d.personName ? `<div style="font-size:11.2px;color:#64748b;margin-top:2px">👤 ${esc(d.personName)}${d.personRole ? ` · ${esc(d.personRole)}` : ''}</div>` : ''}
                           ${d.supersedesDocName ? `<div style="font-size:11px;color:#0369a1;margin-top:3px">🧬 Supersedes historical: <code>${esc(d.supersedesDocName)}</code></div>` : ''}
                           ${isSuperseded && d.supersededByDocName ? `<div style="font-size:11px;color:#b45309;margin-top:3px">↳ Superseded by effective: <code>${esc(d.supersededByDocName)}</code></div>` : ''}
@@ -2717,9 +2830,13 @@
                             : ''}
                         </td>
                         <td>
-                          <span class="badge badge-emerald">🔏 Part 11 · WORM PDF</span>
-                          <div style="font-size:10.5px;font-family:monospace;color:#475569;margin-top:3px">SHA-256: ${esc(String(d.sha256 || '').slice(0, 12))}…</div>
-                          <div style="font-size:11px;color:#64748b;margin-top:2px">${esc((d.part11Signature && d.part11Signature.printedName) || d.filedBy)}</div>
+                          ${sync && sync.synced ? `
+                            <span class="badge badge-emerald badge-mono" title="Filed to ${esc(sync.vaultDns)} via MCP">🔌 ${esc(sync.vaultDocumentNumber)}</span>
+                            <div style="font-size:10.8px;color:#047857;font-weight:600;margin-top:2px">Veeva: ${esc(sync.lifecycleState || 'Approved')}${sync.versionAction === 'created_new_version' ? ' (vUpsert)' : ''}</div>
+                          ` : `
+                            <span class="badge badge-amber">⏳ Pending MCP Write</span>
+                          `}
+                          <div style="font-size:11px;color:#64748b;margin-top:3px">🔏 ${esc((d.part11Signature && d.part11Signature.printedName) || d.filedBy)}</div>
                         </td>
                       </tr>
                     `;
@@ -2766,6 +2883,35 @@
     document.getElementById('btnOpenTocManager')?.addEventListener('click', () => openTocCustomizerModal(study));
     document.getElementById('btnExportCabinetCsv')?.addEventListener('click', () => exportFiledCabinetCsv(study));
     document.getElementById('btnExportCabinetZip')?.addEventListener('click', () => exportFull25YearZipArchive(study));
+    document.getElementById('btnCabinetRetryVeevaBatch')?.addEventListener('click', async () => {
+      const btn = document.getElementById('btnCabinetRetryVeevaBatch');
+      btn.disabled = true;
+      btn.textContent = 'Writing to Veeva via MCP...';
+      try {
+        const res = await window.TMF_API.pushDocumentsToVeeva(study.code, pendingVeevaDocs, vCfg, 'mcp', '', toc);
+        const mapById = new Map((res.receipts || []).map((r) => [r.documentId, r.receipt]));
+        pendingVeevaDocs.forEach((d) => {
+          if (mapById.has(d.id)) {
+            d.veevaVaultSync = mapById.get(d.id);
+            delete d.veevaSyncPendingRetry;
+          }
+        });
+        appendAuditEvent(study, {
+          action: 'VEEVA_VAULT_FILED_VIA_MCP',
+          targetName: `${study.code} (${mapById.size} records)`,
+          artifactNumber: 'BATCH',
+          summary: `MCP Connector filed ${mapById.size} Part 11 approved records into Veeva Vault (${vCfg.vaultDns}).`,
+          signatureMeaning: 'Batch Filed Approved Records to Veeva Vault via MCP',
+        });
+        await persistActiveStudy();
+        renderAll();
+        showToast(`🔌 Wrote all ${mapById.size} approved records to Veeva Vault (${vCfg.vaultDns}) via MCP!`);
+      } catch (err) {
+        btn.disabled = false;
+        btn.textContent = `🔌 Write All ${pendingVeevaDocs.length} Approved Records to Veeva via MCP`;
+        showToast(err.message || 'MCP batch write failed.', 'error');
+      }
+    });
   }
 
   async function openFiledRecordModal(study, doc) {
@@ -2900,14 +3046,22 @@
             <div style="font-weight:700;font-size:11.8px;margin-bottom:4px">Indexed Full-Text Search Excerpt:</div>
             <div class="doc-preview-box" style="max-height:135px;margin-bottom:12px">${esc(doc.extractedText || '')}</div>
 
-            ${isInspectorReadOnly() ? '' : (doc.veevaVaultSync && doc.veevaVaultSync.synced ? `
-              <div style="background:#f8fafc;border:1px solid #cbd5e1;border-radius:10px;padding:9px 12px;font-size:11.5px;color:#334155">
-                <strong>📤 Optional Partner Mirror:</strong> Mirrored to external endpoint (<code>${esc(doc.veevaVaultSync.vaultDocumentNumber)}</code> · ${esc(doc.veevaVaultSync.vaultDns)})
+            ${doc.veevaVaultSync && doc.veevaVaultSync.synced ? `
+              <div style="background:#eff6ff;border:1.5px solid #93c5fd;border-radius:10px;padding:11px 13px;font-size:11.8px;color:#1e3a8a">
+                <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;margin-bottom:5px">
+                  <strong>🔌 Veeva Vault eTMF Filing Receipt — <code>${esc(doc.veevaVaultSync.vaultDocumentNumber)}</code></strong>
+                  <span class="badge badge-blue">${esc(doc.veevaVaultSync.vaultDns)} · ${esc(doc.veevaVaultSync.lifecycleState)}</span>
+                </div>
+                <div style="line-height:1.55">
+                  <strong>Mirrored Veeva Taxonomy:</strong> <code>${esc(doc.veevaVaultSync.mappedFields.type__v)}</code> &rsaquo; <code>${esc(doc.veevaVaultSync.mappedFields.subtype__v)}</code> &rsaquo; <code>${esc(doc.veevaVaultSync.mappedFields.classification__v)}</code><br/>
+                  <strong>MCP Tool &amp; Tx ID:</strong> <code>${esc(doc.veevaVaultSync.mcpToolInvoked || 'veeva_file_approved_document')}</code> · <code>${esc(doc.veevaVaultSync.mcpTransactionId || 'mcp-tx-verified')}</code><br/>
+                  <strong>External ID:</strong> <code>${esc(doc.veevaVaultSync.externalId)}</code> · <strong>Filed UTC:</strong> ${esc(doc.veevaVaultSync.syncedAtUtc)}
+                </div>
               </div>
-            ` : `
-              <div style="background:#f8fafc;border:1px solid var(--border);border-radius:10px;padding:9px 12px;display:flex;justify-content:space-between;align-items:center;gap:10px">
-                <span style="font-size:11.5px;color:#64748b">🏛️ Authoritative in Podium TMF Vault (optional external partner copy not pushed).</span>
-                <button type="button" id="btnModalPushVeevaNow" class="btn btn-outline btn-sm">📤 Optional Partner Push</button>
+            ` : (isInspectorReadOnly() ? '' : `
+              <div style="background:#fffbeb;border:1px solid #fcd34d;border-radius:10px;padding:10px 13px;display:flex;justify-content:space-between;align-items:center;gap:10px">
+                <span style="font-size:11.8px;color:#92400e"><strong>⏳ Approved in Podium TMF — Pending Veeva MCP Write</strong> (<code>${esc(ensureStudyVeevaConfig(study).vaultDns)}</code>)</span>
+                <button type="button" id="btnModalPushVeevaNow" class="btn btn-primary btn-sm">🔌 Write to Veeva via MCP</button>
               </div>
             `)}
           </div>
@@ -2963,21 +3117,23 @@
         pushBtn.textContent = 'Pushing...';
         try {
           const vCfg = ensureStudyVeevaConfig(study);
-          const vRes = await window.TMF_API.pushDocumentsToVeeva(study.code, [doc], vCfg, 'ui');
+          const vRes = await window.TMF_API.pushDocumentsToVeeva(study.code, [doc], vCfg, 'mcp', '', study.tocArtifacts);
           if (vRes && vRes.receipts && vRes.receipts[0]) {
-            doc.veevaVaultSync = vRes.receipts[0].receipt;
+            const rcp = vRes.receipts[0].receipt;
+            doc.veevaVaultSync = rcp;
+            delete doc.veevaSyncPendingRetry;
             appendAuditEvent(study, {
-              action: 'VEEVA_VAULT_FILED',
+              action: 'VEEVA_VAULT_FILED_VIA_MCP',
               targetName: doc.canonicalFileName,
               artifactNumber: doc.artifactNumber,
-              summary: `Mirrored approved record to optional external partner vault (${doc.veevaVaultSync.vaultDns} · ${doc.veevaVaultSync.vaultDocumentNumber}).`,
+              summary: `MCP Tool "${rcp.mcpToolInvoked}" (${rcp.mcpTransactionId}) filed approved record to Veeva Vault (${rcp.vaultDns} · ${rcp.vaultDocumentNumber}).`,
               sha256: doc.sha256,
-              signatureMeaning: 'Optional External Partner Vault Mirror',
+              signatureMeaning: 'Approved & Filed to Veeva Vault eTMF via MCP Connector',
             });
             await persistActiveStudy();
             renderSidebarAndHeader();
             openFiledRecordModal(study, doc);
-            showToast(`📤 Mirrored external copy as ${doc.veevaVaultSync.vaultDocumentNumber}`);
+            showToast(`🔌 Filed to Veeva Vault via MCP as ${rcp.vaultDocumentNumber}!`);
           }
         } catch (err) {
           showToast(err.message || 'External mirror push failed.', 'error');
@@ -3736,25 +3892,38 @@
       }).catch(() => {});
     }
 
+    const veevaMode = isVeevaMirroredMode(study);
     const mcpToolsCatalog = [
-      { name: 'podium_list_studies_and_queues', access: 'Read-Only', desc: 'Lists studies with Authoritative Vault, Ready Staging, Holding Pen, and optional mirror counts.' },
-      { name: 'podium_list_filed_documents', access: 'Read-Only', desc: 'Lists ALCOA+ passed, Part 11 signed documents in Podium TMF Authoritative Vault.' },
-      { name: 'veeva_map_dia_to_vault_taxonomy', access: 'Read-Only', desc: 'Maps DIA Reference Model Artifact # to external Vault type__v, subtype__v, classification__v.' },
-      { name: 'veeva_vql_query_documents', access: 'Read-Only VQL', desc: 'Executes optional VQL SELECT queries against a partner Vault endpoint.' },
-      { name: 'veeva_file_approved_document', access: 'GxP-Gated Write', desc: 'Optionally mirrors a Part 11 signed document to an external partner Vault (blocks Holding Pen items).' },
-      { name: 'veeva_sync_all_unfiled_approved_documents', access: 'GxP-Gated Batch', desc: 'Idempotently mirrors Part 11 approved delta records to a partner Vault.' },
+      { name: 'podium_list_studies_and_queues', access: 'Read-Only', desc: 'Lists studies with Mirrored Veeva Filing Ledger, Ready Staging, Holding Pen, and Vault sync counts.' },
+      { name: 'podium_list_filed_documents', access: 'Read-Only', desc: 'Lists ALCOA+ passed, Part 11 signed documents with SHA-256 digests and Veeva Document # receipts.' },
+      { name: 'veeva_import_study_index_and_edl', access: 'Index Sync', desc: 'Mirrors the study\'s Veeva Vault Type > Subtype > Classification hierarchy & EDL into Podium TMF.' },
+      { name: 'veeva_validate_mirrored_classification', access: 'Pre-Flight Check', desc: 'Validates staged metadata against mirrored Veeva picklists (type__v, site__v, expiration_date__c) prior to filing.' },
+      { name: 'veeva_map_dia_to_vault_taxonomy', access: 'Read-Only', desc: 'Translates DIA / Mirrored TMF Artifact # to exact Veeva type__v, subtype__v, classification__v, external_id__v.' },
+      { name: 'veeva_vql_query_documents', access: 'Read-Only VQL', desc: 'Executes read-only VQL SELECT queries against connected Veeva Vault eTMF.' },
+      { name: 'veeva_file_approved_document', access: 'GxP-Gated MCP Write', desc: 'Streams WORM binary PDF + mirrored Veeva fields to Veeva Vault (handles v1.0 → v2.0 version upserts; blocks Holding Pen items).' },
+      { name: 'veeva_sync_all_unfiled_approved_documents', access: 'GxP-Gated Batch', desc: 'Idempotently writes all Part 11 approved delta records into Veeva Vault via MCP.' },
     ];
 
     root.innerHTML = `
-      <div style="background:linear-gradient(90deg,#f0fdfa,#eff6ff);border:1px solid #99f6e4;border-radius:12px;padding:12px 16px;margin-bottom:16px;font-size:12.5px;color:#0f172a">
-        <strong>🏛️ Podium TMF is your primary, standalone Authoritative eTMF Vault of Record.</strong>
-        External Partner Export below is <strong>100% optional</strong> (disabled by default on Part 11 filing) — use it only when co-developing with an external sponsor/CRO that requests a mirrored copy, or use the <strong>Remote MCP Server (<code>/mcp</code>)</strong> to connect Claude / AI workflows directly to Podium TMF.
+      <div style="background:linear-gradient(90deg,#f0fdfa,#eff6ff);border:1.5px solid #5eead4;border-radius:12px;padding:13px 16px;margin-bottom:16px;display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap">
+        <div style="font-size:12.5px;color:#0f172a;max-width:740px">
+          <strong>${veevaMode ? '🔌 Active Architecture: Veeva Vault-Mirrored AI Staging & MCP Automated Filing Mode' : '🏛️ Active Architecture: Standalone Authoritative Vault Mode'}</strong><br/>
+          <span>${veevaMode
+            ? `Podium TMF mirrors your study's exported Veeva Index (<code>${esc(study.tocName)}</code>), runs ALCOA+ QC &amp; Holding Pen remediation, and automatically writes approved binaries into <code>${esc(vCfg.vaultDns)}</code> via MCP while retaining the full 21 CFR Part 11 audit ledger.`
+            : 'Podium TMF is operating as a standalone eTMF Vault without automatic Veeva writes on Part 11 sign-off.'}</span>
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+          <button type="button" id="btnOpenMirrorIndexModal" class="btn btn-primary btn-sm">📤 Upload / Mirror Veeva Index (.csv)</button>
+          <button type="button" id="btnSwitchOperatingMode" class="btn btn-outline btn-sm" style="background:#fff">
+            ${veevaMode ? 'Switch to Standalone Mode' : '🔌 Switch to Veeva-Mirrored MCP Mode'}
+          </button>
+        </div>
       </div>
       <div class="kpi-row">
         <div class="kpi-card accent-emerald">
-          <div class="kpi-label">Synced to Veeva Vault</div>
+          <div class="kpi-label">Filed in Veeva via MCP</div>
           <div class="kpi-val">${syncedDocs.length} / ${filed.length}</div>
-          <div class="kpi-sub">${unsyncedDocs.length === 0 ? '100% of approved eTMF in sync' : `${unsyncedDocs.length} approved record(s) ready to push`}</div>
+          <div class="kpi-sub">${unsyncedDocs.length === 0 ? '100% of approved eTMF filed in Veeva' : `${unsyncedDocs.length} approved record(s) queued for MCP write`}</div>
         </div>
         <div class="kpi-card accent-teal">
           <div class="kpi-label">Connected Vault Tenant</div>
@@ -3768,7 +3937,7 @@
         </div>
         <div class="kpi-card accent-indigo">
           <div class="kpi-label">Remote MCP Server (/mcp)</div>
-          <div class="kpi-val">6 Tools</div>
+          <div class="kpi-val">8 Tools</div>
           <div class="kpi-sub">Streamable HTTP · Rate-Limited &amp; Hashed Bearer Auth</div>
         </div>
       </div>
@@ -3897,7 +4066,7 @@
             </div>
 
             <details>
-              <summary style="cursor:pointer;font-weight:700;font-size:12.2px;color:#334155">🧰 Inspect All 6 Exposed MCP Tools &amp; GxP Safety Guardrails</summary>
+              <summary style="cursor:pointer;font-weight:700;font-size:12.2px;color:#334155">🧰 Inspect All 8 Exposed MCP Tools &amp; GxP Safety Guardrails</summary>
               <div style="margin-top:8px;display:flex;flex-direction:column;gap:5px">
                 ${mcpToolsCatalog.map((t) => `
                   <div style="background:#f8fafc;border:1px solid var(--border);border-radius:7px;padding:7px 10px;font-size:11.8px">
@@ -3935,7 +4104,7 @@
             </thead>
             <tbody>
               ${filed.map((d) => {
-                const mapped = window.TMF_REF_MODEL.mapDiaToVeevaHierarchy(d, study.code);
+                const mapped = window.TMF_REF_MODEL.mapDiaToVeevaHierarchy(d, study.code, study.tocArtifacts);
                 const sync = d.veevaVaultSync;
                 return `
                   <tr>
@@ -4012,6 +4181,7 @@
 
     const readVeevaForm = () => ({
       enabled: true,
+      operatingMode: vCfg.operatingMode || 'veeva_mirrored',
       connectionMode: document.getElementById('vvModeSelect').value,
       apiVersion: document.getElementById('vvApiVer').value,
       vaultDns: document.getElementById('vvDnsInput').value.trim() || 'apexbio-clinical.veevavault.com',
@@ -4019,6 +4189,23 @@
       targetLifecycleState: document.getElementById('vvLifecycleState').value,
       username: document.getElementById('vvUsername').value.trim(),
       autoPushOnPart11Sign: document.getElementById('vvAutoPushCb').checked,
+    });
+
+    document.getElementById('btnOpenMirrorIndexModal')?.addEventListener('click', () => openTocCustomizerModal(study));
+    document.getElementById('btnSwitchOperatingMode')?.addEventListener('click', async () => {
+      if (!assertWritable()) return;
+      vCfg.operatingMode = vCfg.operatingMode === 'standalone_vault' ? 'veeva_mirrored' : 'standalone_vault';
+      if (vCfg.operatingMode === 'veeva_mirrored') vCfg.autoPushOnPart11Sign = true;
+      appendAuditEvent(study, {
+        action: 'VEEVA_CONFIG_UPDATED',
+        targetName: study.code,
+        summary: `Switched study operating architecture to ${vCfg.operatingMode === 'veeva_mirrored' ? 'Veeva Vault-Mirrored MCP Filing Mode' : 'Standalone Authoritative Vault Mode'}.`,
+      });
+      await persistActiveStudy();
+      renderAll();
+      showToast(vCfg.operatingMode === 'veeva_mirrored'
+        ? `🔌 Enabled Veeva-Mirrored MCP Filing Mode (${vCfg.vaultDns})!`
+        : '🏛️ Switched to Standalone Authoritative Vault Mode.');
     });
 
     document.getElementById('btnSaveVeevaCfg')?.addEventListener('click', async () => {
@@ -4089,20 +4276,22 @@
         if (!doc) return;
         const secret = document.getElementById('vvSecretInput')?.value || '';
         try {
-          const res = await window.TMF_API.pushDocumentsToVeeva(study.code, [doc], vCfg, 'ui', secret);
+          const res = await window.TMF_API.pushDocumentsToVeeva(study.code, [doc], vCfg, 'mcp', secret, study.tocArtifacts);
           if (res.receipts && res.receipts[0]) {
-            doc.veevaVaultSync = res.receipts[0].receipt;
+            const rcp = res.receipts[0].receipt;
+            doc.veevaVaultSync = rcp;
+            delete doc.veevaSyncPendingRetry;
             appendAuditEvent(study, {
-              action: 'VEEVA_VAULT_FILED',
+              action: 'VEEVA_VAULT_FILED_VIA_MCP',
               targetName: doc.canonicalFileName,
               artifactNumber: doc.artifactNumber,
-              summary: `Filed Part 11 approved record to Veeva Vault (${doc.veevaVaultSync.vaultDns} · ${doc.veevaVaultSync.vaultDocumentNumber}).`,
+              summary: `MCP Tool "${rcp.mcpToolInvoked}" (${rcp.mcpTransactionId}) filed Part 11 approved record to Veeva Vault (${rcp.vaultDns} · ${rcp.vaultDocumentNumber}).`,
               sha256: doc.sha256,
-              signatureMeaning: 'Synchronized Approved Record to Veeva Vault eTMF',
+              signatureMeaning: 'Approved & Filed to Veeva Vault eTMF via MCP Connector',
             });
             await persistActiveStudy();
             renderAll();
-            showToast(`🔌 Synced "${doc.canonicalFileName}" → ${doc.veevaVaultSync.vaultDocumentNumber}!`);
+            showToast(`🔌 Filed "${doc.canonicalFileName}" → ${rcp.vaultDocumentNumber} via MCP!`);
           }
         } catch (err) {
           showToast(err.message || 'Veeva push failed.', 'error');
@@ -4113,13 +4302,16 @@
     document.getElementById('btnBatchPushVeeva')?.addEventListener('click', async () => {
       const secret = document.getElementById('vvSecretInput')?.value || '';
       try {
-        const res = await window.TMF_API.pushDocumentsToVeeva(study.code, unsyncedDocs, vCfg, 'ui', secret);
+        const res = await window.TMF_API.pushDocumentsToVeeva(study.code, unsyncedDocs, vCfg, 'mcp', secret, study.tocArtifacts);
         const mapById = new Map((res.receipts || []).map((r) => [r.documentId, r.receipt]));
         unsyncedDocs.forEach((d) => {
-          if (mapById.has(d.id)) d.veevaVaultSync = mapById.get(d.id);
+          if (mapById.has(d.id)) {
+            d.veevaVaultSync = mapById.get(d.id);
+            delete d.veevaSyncPendingRetry;
+          }
         });
         appendAuditEvent(study, {
-          action: 'VEEVA_VAULT_BATCH_SYNC',
+          action: 'VEEVA_VAULT_FILED_VIA_MCP',
           targetName: `${study.code} (${mapById.size} records)`,
           artifactNumber: 'BATCH',
           summary: `Batch-filed ${mapById.size} Part 11 approved records into Veeva Vault (${vCfg.vaultDns}).`,
@@ -4166,82 +4358,91 @@
 
   function openTocCustomizerModal(study) {
     const toc = study.tocArtifacts || window.TMF_REF_MODEL.DEFAULT_DIA_ARTIFACTS;
+    const vCfg = ensureStudyVeevaConfig(study);
     openModal(`
       <div class="modal-header">
-        <h3>⚙️ Customize or Upload Study TMF Index / TOC (${esc(study.code)})</h3>
+        <h3>🔌 Mirror Study's Veeva Vault Index / Customize TMF TOC (${esc(study.code)})</h3>
         <button type="button" class="btn btn-outline btn-sm" id="btnCloseTocModal">✕</button>
       </div>
       <div class="modal-body">
-        <div style="background:#f0fdfa;border:1px solid #99f6e4;border-radius:10px;padding:12px 14px;margin-bottom:14px">
+        <div style="background:#f0fdfa;border:1.5px solid #5eead4;border-radius:10px;padding:12px 14px;margin-bottom:14px">
           <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
             <div>
-              <strong style="color:#0f766e">Active Index: ${esc(study.tocName)}</strong>
-              <div style="font-size:12px;color:#334155">${toc.length} total artifact definitions (${toc.filter((a) => a.core).length} Core/Required). Preloaded with CDISC / DIA TMF Reference Model v3.3.1.</div>
+              <strong style="color:#0f766e">Active Mirrored Index: ${esc(study.tocName)}</strong>
+              <div style="font-size:12px;color:#334155">${toc.length} mapped classifications (${toc.filter((a) => a.core).length} EDL Required). Documents staged in Podium TMF automatically align to these exact Veeva <code>type__v &gt; subtype__v &gt; classification__v</code> fields.</div>
             </div>
             <div style="display:flex;gap:6px;flex-wrap:wrap">
-              <button type="button" id="btnDownloadTocCsv" class="btn btn-outline btn-sm">⬇ Export Current TOC (.csv)</button>
-              <button type="button" id="btnResetDiaToc" class="btn btn-outline btn-sm">↺ Reset to Default DIA Model</button>
+              <button type="button" id="btnPullVeevaIndexLive" class="btn btn-primary btn-sm">🔌 Pull Index from Veeva via MCP</button>
+              <button type="button" id="btnDownloadTocCsv" class="btn btn-outline btn-sm">⬇ Export Index (.csv)</button>
+              <button type="button" id="btnResetDiaToc" class="btn btn-outline btn-sm">↺ Reset to DIA v3.3.1</button>
             </div>
           </div>
         </div>
 
-        <!-- Upload Custom TOC CSV / TSV / JSON -->
+        <!-- Upload Exported Veeva Vault Index / EDL CSV / TSV / JSON -->
         <div class="card" style="margin-bottom:14px">
           <div class="card-body">
-            <h4 style="margin:0 0 6px;font-size:13.5px">📤 Upload Custom Sponsor / CRO TMF Index (.csv, .tsv, or .json)</h4>
-            <p style="margin:0 0 10px;font-size:12px;color:#64748b">Columns supported: <code>ArtifactNumber, ZoneId, ZoneName, SectionId, SectionName, ArtifactName, ShortCode, Level, CoreRequired, HasExpiration</code>.</p>
-            <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
+            <div style="display:flex;justify-content:space-between;align-items:flex-start;flex-wrap:wrap;gap:8px;margin-bottom:6px">
+              <div>
+                <h4 style="margin:0 0 4px;font-size:13.5px">📤 Upload Exported Veeva Vault eTMF Index / EDL (.csv, .tsv, or .json)</h4>
+                <p style="margin:0;font-size:12px;color:#64748b">Natively parses Veeva Vault exports (<code>type__v / Type, subtype__v / Subtype, classification__v / Classification, artifact_number__c, Hierarchy Level, lifecycle__v, EDL Required</code>) as well as custom DIA TOC spreadsheets.</p>
+              </div>
+              <div style="display:flex;gap:6px;flex-wrap:wrap">
+                <button type="button" id="btnDownloadSampleVeevaCsv" class="btn btn-outline btn-sm">⬇ Veeva Export Template (.csv)</button>
+                <button type="button" id="btnApplySampleVeevaExport" class="btn btn-indigo-soft btn-sm">⚡ Load Sample Veeva Export</button>
+              </div>
+            </div>
+            <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:8px">
               <select id="tocImportMode" style="padding:7px 10px;border:1px solid #cbd5e1;border-radius:8px;font-size:12.5px">
-                <option value="merge">Merge / Update into Current DIA TOC</option>
-                <option value="replace">Replace Entire Study TOC with Uploaded Index</option>
+                <option value="replace">Mirror Uploaded Veeva Index 1:1 (Replace Study Index)</option>
+                <option value="merge">Merge / Overlay onto Current Index</option>
               </select>
               <input type="file" id="tocUploadFileInput" accept=".csv,.tsv,.json,.txt" style="font-size:12px" />
             </div>
           </div>
         </div>
 
-        <!-- Add Single Custom Artifact -->
+        <!-- Add Single Custom Veeva Classification / Artifact -->
         <div class="card" style="margin-bottom:14px">
           <div class="card-body">
-            <h4 style="margin:0 0 10px;font-size:13.5px">+ Add Custom Artifact to Current TMF Index</h4>
+            <h4 style="margin:0 0 10px;font-size:13.5px">+ Add Custom Veeva Classification / Artifact</h4>
             <div class="grid-3">
               <label class="field"><span>Artifact # *</span><input type="text" id="newArtNum" placeholder="e.g., 05.02.99" /></label>
               <label class="field">
-                <span>Zone *</span>
+                <span>Veeva Type / DIA Zone *</span>
                 <select id="newArtZone">
-                  ${window.TMF_REF_MODEL.DIA_ZONES.map((z) => `<option value="${esc(z.zoneId)}" ${z.zoneId === '05' ? 'selected' : ''}>${esc(z.zoneId)} — ${esc(z.zoneName)}</option>`).join('')}
+                  ${window.TMF_REF_MODEL.DIA_ZONES.map((z) => `<option value="${esc(z.zoneId)}" ${z.zoneId === '05' ? 'selected' : ''}>${esc(z.zoneId)}. ${esc(z.zoneName)}</option>`).join('')}
                 </select>
               </label>
               <label class="field">
-                <span>Filing Level *</span>
+                <span>Veeva Owning Level *</span>
                 <select id="newArtLevel">
-                  <option value="Site">Site</option>
-                  <option value="Country">Country</option>
-                  <option value="Trial">Trial</option>
+                  <option value="Site">Study Site</option>
+                  <option value="Country">Study Country</option>
+                  <option value="Trial">Study (Central)</option>
                 </select>
               </label>
             </div>
             <div class="grid-3">
-              <label class="field"><span>Artifact Name *</span><input type="text" id="newArtName" placeholder="e.g., Site Biospecimen Chain-of-Custody Log" /></label>
+              <label class="field"><span>Veeva Classification Name *</span><input type="text" id="newArtName" placeholder="e.g., Site Biospecimen Chain-of-Custody Log" /></label>
               <label class="field"><span>Short Code *</span><input type="text" id="newArtShort" placeholder="e.g., BIO-COC" /></label>
               <label class="field"><span>Auto-Match Keywords</span><input type="text" id="newArtKeywords" placeholder="chain of custody, biospecimen" /></label>
             </div>
             <div style="display:flex;justify-content:flex-end">
-              <button type="button" id="btnAddCustomArtifact" class="btn btn-primary btn-sm">+ Add Artifact to TOC</button>
+              <button type="button" id="btnAddCustomArtifact" class="btn btn-primary btn-sm">+ Add Classification to Mirrored Index</button>
             </div>
           </div>
         </div>
 
-        <!-- Current Artifacts Table -->
+        <!-- Current Mirrored Veeva Hierarchy Table -->
         <div style="max-height:240px;overflow-y:auto;border:1px solid var(--border);border-radius:10px">
           <table class="data-table">
             <thead>
               <tr>
-                <th>Core</th>
+                <th>EDL</th>
                 <th>Artifact #</th>
-                <th>Zone</th>
-                <th>Artifact Name</th>
-                <th>Level</th>
+                <th>Mirrored Veeva <code>type__v &gt; subtype__v &gt; classification__v</code></th>
+                <th>Owning Level</th>
               </tr>
             </thead>
             <tbody>
@@ -4249,8 +4450,11 @@
                 <tr>
                   <td><input type="checkbox" data-toc-core="${esc(a.artifactNumber)}" ${a.core ? 'checked' : ''} /></td>
                   <td><code>${esc(a.artifactNumber)}</code></td>
-                  <td>${esc(a.zoneId)}</td>
-                  <td><strong>${esc(a.artifactName)}</strong> <span style="color:#64748b;font-size:11px">(${esc(a.shortCode)})</span></td>
+                  <td style="font-size:12px">
+                    <span style="color:#475569">${esc(a.veevaType || a.zoneName)} &rsaquo; ${esc(a.veevaSubtype || a.sectionName)} &rsaquo;</span>
+                    <strong style="color:#0f766e">${esc(a.veevaClassification || a.artifactName)}</strong>
+                    <span style="color:#64748b;font-size:11px">(${esc(a.shortCode)})</span>
+                  </td>
                   <td><span class="badge badge-slate">${esc(a.level)}</span></td>
                 </tr>
               `).join('')}
@@ -4261,14 +4465,64 @@
       <div class="modal-footer">
         <button type="button" class="btn btn-primary" id="btnDoneTocModal">Done</button>
       </div>
-    `);
+    `, { wide: true });
 
     document.getElementById('btnCloseTocModal').onclick = closeModal;
     document.getElementById('btnDoneTocModal').onclick = closeModal;
 
     document.getElementById('btnDownloadTocCsv').onclick = () => {
       const csv = window.TMF_REF_MODEL.serializeTocToCsv(study.tocArtifacts);
-      downloadTextFile(`${study.code}_TMF_Index_TOC.csv`, csv, 'text/csv');
+      downloadTextFile(`${study.code}_Mirrored_Veeva_TMF_Index.csv`, csv, 'text/csv');
+    };
+
+    document.getElementById('btnDownloadSampleVeevaCsv').onclick = () => {
+      const csv = window.TMF_REF_MODEL.generateSampleVeevaVaultIndexCsv();
+      downloadTextFile(`Veeva_Vault_Clinical_eTMF_Index_Export_${study.code}.csv`, csv, 'text/csv');
+      showToast('⬇ Downloaded Veeva Vault eTMF Index CSV template!');
+    };
+
+    document.getElementById('btnApplySampleVeevaExport').onclick = async () => {
+      const csv = window.TMF_REF_MODEL.generateSampleVeevaVaultIndexCsv();
+      const parsed = window.TMF_REF_MODEL.parseCustomTocFile(csv, 'Veeva_Vault_eTMF_Export.csv');
+      study.tocArtifacts = parsed;
+      study.tocName = `Mirrored Veeva Vault Export (${vCfg.vaultDns} · ${parsed.length} classifications)`;
+      vCfg.operatingMode = 'veeva_mirrored';
+      vCfg.autoPushOnPart11Sign = true;
+      appendAuditEvent(study, {
+        action: 'VEEVA_INDEX_MIRRORED',
+        targetName: study.tocName,
+        summary: `Mirrored ${parsed.length} Veeva Vault Type > Subtype > Classification rows & switched study into Veeva-Mirrored MCP Filing Mode.`,
+      });
+      await persistActiveStudy();
+      openTocCustomizerModal(study);
+      renderAll();
+      showToast(`🔌 Mirrored ${parsed.length} Veeva Vault classifications into ${study.code}!`);
+    };
+
+    document.getElementById('btnPullVeevaIndexLive').onclick = async () => {
+      const btn = document.getElementById('btnPullVeevaIndexLive');
+      btn.disabled = true;
+      btn.textContent = 'Pulling via MCP...';
+      try {
+        const res = await window.TMF_API.pullMirroredIndexFromVeeva(study.code, study.tocArtifacts, vCfg, '');
+        study.tocArtifacts = window.TMF_REF_MODEL.normalizeTocArtifacts(res.artifacts);
+        study.tocName = res.tocName;
+        vCfg.operatingMode = 'veeva_mirrored';
+        vCfg.autoPushOnPart11Sign = true;
+        appendAuditEvent(study, {
+          action: 'VEEVA_INDEX_MIRRORED',
+          targetName: res.tocName,
+          summary: `Pulled & mirrored ${study.tocArtifacts.length} Veeva Vault classifications directly from ${res.vaultDns} via MCP.`,
+        });
+        await persistActiveStudy();
+        openTocCustomizerModal(study);
+        renderAll();
+        showToast(`🔌 Pulled & mirrored ${study.tocArtifacts.length} classifications from ${res.vaultDns}!`);
+      } catch (err) {
+        btn.disabled = false;
+        btn.textContent = '🔌 Pull Index from Veeva via MCP';
+        showToast(err.message || 'Could not pull index from Veeva.', 'error');
+      }
     };
 
     document.getElementById('btnResetDiaToc').onclick = async () => {
@@ -4291,27 +4545,36 @@
       try {
         const text = await file.text();
         const parsed = window.TMF_REF_MODEL.parseCustomTocFile(text, file.name);
+        const isVeeva = Boolean(parsed._detectedVeevaExport);
         const modeVal = document.getElementById('tocImportMode').value;
         if (modeVal === 'replace') {
           study.tocArtifacts = parsed;
-          study.tocName = `Custom Uploaded TOC (${file.name} · ${parsed.length} artifacts)`;
+          study.tocName = isVeeva
+            ? `Mirrored Veeva Vault Index (${file.name} · ${parsed.length} classifications)`
+            : `Custom Uploaded TOC (${file.name} · ${parsed.length} artifacts)`;
         } else {
           const byNum = new Map(study.tocArtifacts.map((a) => [a.artifactNumber, a]));
           parsed.forEach((p) => byNum.set(p.artifactNumber, p));
           study.tocArtifacts = Array.from(byNum.values()).sort((a, b) => a.artifactNumber.localeCompare(b.artifactNumber));
-          study.tocName = `DIA v3.3.1 + Custom Overlay (${file.name})`;
+          study.tocName = isVeeva
+            ? `Mirrored Veeva Vault Overlay (${file.name})`
+            : `DIA v3.3.1 + Custom Overlay (${file.name})`;
+        }
+        if (isVeeva) {
+          vCfg.operatingMode = 'veeva_mirrored';
+          vCfg.autoPushOnPart11Sign = true;
         }
         appendAuditEvent(study, {
-          action: 'TOC_CUSTOMIZED',
+          action: isVeeva ? 'VEEVA_INDEX_MIRRORED' : 'TOC_CUSTOMIZED',
           targetName: file.name,
-          summary: `Imported ${parsed.length} artifact definitions (${modeVal}) from "${file.name}".`,
+          summary: `Imported & mirrored ${parsed.length} ${isVeeva ? 'Veeva Vault Type > Subtype > Classification' : 'TOC'} definitions (${modeVal}) from "${file.name}".`,
         });
         await persistActiveStudy();
         openTocCustomizerModal(study);
         renderAll();
-        showToast(`✅ Loaded ${parsed.length} TMF TOC artifacts from ${file.name}!`);
+        showToast(`✅ Mirrored ${parsed.length} ${isVeeva ? 'Veeva Vault classifications' : 'TMF artifacts'} from ${file.name}!`);
       } catch (err) {
-        showToast(err.message || 'Could not parse uploaded TOC file.', 'error');
+        showToast(err.message || 'Could not parse uploaded Index file.', 'error');
       }
     };
 
@@ -4558,6 +4821,8 @@
               <option value="SITE_EDL_GENERATED" ${state.auditActionFilter === 'SITE_EDL_GENERATED' ? 'selected' : ''}>SITE_EDL_GENERATED</option>
               <option value="HOT_FOLDER_AUTO_INGESTED" ${state.auditActionFilter === 'HOT_FOLDER_AUTO_INGESTED' ? 'selected' : ''}>HOT_FOLDER_AUTO_INGESTED</option>
               <option value="HOT_FOLDER_WATCH_STARTED" ${state.auditActionFilter === 'HOT_FOLDER_WATCH_STARTED' ? 'selected' : ''}>HOT_FOLDER_WATCH_STARTED</option>
+              <option value="VEEVA_VAULT_FILED_VIA_MCP" ${state.auditActionFilter === 'VEEVA_VAULT_FILED_VIA_MCP' ? 'selected' : ''}>VEEVA_VAULT_FILED_VIA_MCP</option>
+              <option value="VEEVA_INDEX_MIRRORED" ${state.auditActionFilter === 'VEEVA_INDEX_MIRRORED' ? 'selected' : ''}>VEEVA_INDEX_MIRRORED</option>
             </select>
           </div>
 

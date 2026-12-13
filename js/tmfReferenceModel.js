@@ -210,49 +210,96 @@
       return out;
     }
 
-    const headers = splitCsvRow(lines[0]).map((h) => h.toLowerCase().replace(/[^a-z0-9]/g, ''));
-    const idxArt = headers.findIndex((h) => h.includes('artifactnum') || h === 'artifactid' || h === 'number' || h === 'code');
-    const idxName = headers.findIndex((h) => h.includes('artifactname') || h === 'name' || h === 'title' || h === 'artifact');
-    const idxZoneId = headers.findIndex((h) => h === 'zoneid' || h === 'zone' || h === 'zonenumber');
-    const idxZoneName = headers.findIndex((h) => h.includes('zonename'));
-    const idxSecId = headers.findIndex((h) => h === 'sectionid' || h === 'section' || h === 'sectionnumber');
-    const idxSecName = headers.findIndex((h) => h.includes('sectionname'));
-    const idxLevel = headers.findIndex((h) => h.includes('level') || h.includes('scope'));
-    const idxShort = headers.findIndex((h) => h.includes('short') || h.includes('abbrev'));
-    const idxCore = headers.findIndex((h) => h.includes('core') || h.includes('required') || h.includes('expected'));
-    const idxExp = headers.findIndex((h) => h.includes('expir'));
+    const headersRaw = splitCsvRow(lines[0]);
+    const headers = headersRaw.map((h) => h.toLowerCase().replace(/[^a-z0-9_]/g, ''));
+    const cleanHdr = headers.map((h) => h.replace(/_/g, ''));
+
+    // Detect both standard DIA TOC columns AND native Veeva Vault eTMF Index / EDL / Hierarchy export columns!
+    const idxVeevaType = cleanHdr.findIndex((h) => h === 'typev' || h === 'documenttype' || h === 'type' || h === 'veevatype');
+    const idxVeevaSub = cleanHdr.findIndex((h) => h === 'subtypev' || h === 'documentsubtype' || h === 'subtype' || h === 'veevasubtype');
+    const idxVeevaClass = cleanHdr.findIndex((h) => h === 'classificationv' || h === 'documentclassification' || h === 'classification' || h === 'veevaclassification');
+    const idxVeevaLife = cleanHdr.findIndex((h) => h === 'lifecyclev' || h === 'documentlifecycle' || h === 'lifecycle');
+
+    const isVeevaFormat = idxVeevaType >= 0 && (idxVeevaClass >= 0 || idxVeevaSub >= 0);
+
+    const idxArt = cleanHdr.findIndex((h) =>
+      h.includes('artifactnum') || h.includes('referencemodel') || h === 'artifactid' || h === 'tmfcode' || h === 'number' || h === 'code'
+    );
+    const idxName = cleanHdr.findIndex((h) =>
+      h.includes('artifactname') || h === 'classificationv' || h === 'documentclassification' || h === 'classification' || h === 'name' || h === 'title' || h === 'artifact'
+    );
+    const idxZoneId = cleanHdr.findIndex((h) => h === 'zoneid' || h === 'zone' || h === 'zonenumber');
+    const idxZoneName = cleanHdr.findIndex((h) => h.includes('zonename'));
+    const idxSecId = cleanHdr.findIndex((h) => h === 'sectionid' || h === 'section' || h === 'sectionnumber');
+    const idxSecName = cleanHdr.findIndex((h) => h.includes('sectionname'));
+    const idxLevel = cleanHdr.findIndex((h) => h.includes('level') || h.includes('scope') || h.includes('hierarchylevel') || h.includes('owningobject'));
+    const idxShort = cleanHdr.findIndex((h) => h.includes('short') || h.includes('abbrev'));
+    const idxCore = cleanHdr.findIndex((h) => h.includes('core') || h.includes('required') || h.includes('expected') || h.includes('edl'));
+    const idxExp = cleanHdr.findIndex((h) => h.includes('expir'));
+
+    function inferZoneFromVeevaType(typeStr) {
+      const low = String(typeStr || '').toLowerCase();
+      const numLead = /^0?([1-9]|1[01])\b/.exec(low.trim());
+      if (numLead) return numLead[1].padStart(2, '0');
+      for (const z of DIA_ZONES) {
+        const words = z.zoneName.toLowerCase().split(/[^a-z]+/).filter((w) => w.length > 3);
+        if (words.some((w) => low.includes(w))) return z.zoneId;
+      }
+      return '05';
+    }
 
     const rows = [];
     for (let r = 1; r < lines.length; r++) {
       const cols = splitCsvRow(lines[r]);
-      const artNum = cols[idxArt >= 0 ? idxArt : 0] || '';
-      const artName = cols[idxName >= 0 ? idxName : 1] || '';
-      if (!artNum || !artName) continue;
-      const derivedZone = artNum.split('.')[0].padStart(2, '0');
-      const zoneObj = DIA_ZONES.find((z) => z.zoneId === derivedZone);
-      const derivedSec = artNum.split('.').slice(0, 2).join('.');
+      const vType = idxVeevaType >= 0 ? (cols[idxVeevaType] || '') : '';
+      const vSub = idxVeevaSub >= 0 ? (cols[idxVeevaSub] || '') : '';
+      const vClass = idxVeevaClass >= 0 ? (cols[idxVeevaClass] || '') : '';
+      const vLife = idxVeevaLife >= 0 ? (cols[idxVeevaLife] || '') : '';
+
+      let artNum = idxArt >= 0 ? (cols[idxArt] || '') : (isVeevaFormat ? '' : (cols[0] || ''));
+      const artName = vClass || (idxName >= 0 ? cols[idxName] : cols[1]) || vSub || '';
+      if (!artName) continue;
+
+      const derivedZone = artNum
+        ? artNum.split('.')[0].replace(/[^0-9]/g, '').padStart(2, '0')
+        : (idxZoneId >= 0 && cols[idxZoneId] ? cols[idxZoneId].replace(/[^0-9]/g, '').padStart(2, '0') : inferZoneFromVeevaType(vType));
+      const cleanZone = derivedZone || '05';
+      if (!artNum) {
+        artNum = `${cleanZone}.99.${String(r).padStart(2, '0')}`;
+      }
+      const zoneObj = DIA_ZONES.find((z) => z.zoneId === cleanZone);
+      const derivedSec = artNum.split('.').slice(0, 2).join('.') || `${cleanZone}.01`;
+
       rows.push({
         artifactNumber: artNum,
-        zoneId: (idxZoneId >= 0 && cols[idxZoneId] ? cols[idxZoneId].replace(/[^0-9]/g, '').padStart(2, '0') : derivedZone) || '01',
-        zoneName: (idxZoneName >= 0 && cols[idxZoneName]) || (zoneObj ? zoneObj.zoneName : 'Custom Zone'),
-        sectionId: (idxSecId >= 0 && cols[idxSecId]) || derivedSec || '01.01',
-        sectionName: (idxSecName >= 0 && cols[idxSecName]) || 'Custom Section',
+        zoneId: cleanZone,
+        zoneName: (idxZoneName >= 0 && cols[idxZoneName]) || vType || (zoneObj ? zoneObj.zoneName : 'Custom Zone'),
+        sectionId: (idxSecId >= 0 && cols[idxSecId]) || derivedSec,
+        sectionName: (idxSecName >= 0 && cols[idxSecName]) || vSub || 'General Documentation',
         artifactName: artName,
+        veevaType: vType || (idxZoneName >= 0 && cols[idxZoneName]) || (zoneObj ? zoneObj.zoneName : 'Site Management'),
+        veevaSubtype: vSub || (idxSecName >= 0 && cols[idxSecName]) || 'Site Set-Up',
+        veevaClassification: vClass || artName,
+        veevaLifecycle: vLife || 'TMF Document Lifecycle',
+        isVeevaMirrored: isVeevaFormat || Boolean(vType || vClass),
         shortCode: (idxShort >= 0 && cols[idxShort]) || artName.replace(/[^A-Za-z0-9 ]/g, '').split(/\s+/).slice(0, 2).join('-').toUpperCase().slice(0, 12) || 'DOC',
         level: normalizeLevel(idxLevel >= 0 ? cols[idxLevel] : 'Site'),
-        core: idxCore >= 0 ? /^(true|yes|1|y|core|required)$/i.test(cols[idxCore] || '') : true,
-        expires: idxExp >= 0 ? /^(true|yes|1|y)$/i.test(cols[idxExp] || '') : false,
-        keywords: artName.toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length > 2),
+        core: idxCore >= 0 ? /^(true|yes|1|y|core|required|[1-9]\d*)$/i.test(cols[idxCore] || '') : true,
+        expires: idxExp >= 0 ? /^(true|yes|1|y|required)$/i.test(cols[idxExp] || '') : /license|cv|curriculum|gcp|irb|iec|approval|insurance/i.test(artName),
+        keywords: `${artName} ${vSub} ${vType}`.toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length > 2),
       });
     }
-    if (rows.length === 0) throw new Error('No valid artifact rows found in uploaded TOC.');
-    return normalizeTocArtifacts(rows);
+    if (rows.length === 0) throw new Error('No valid artifact or Veeva classification rows found in uploaded Index.');
+    const normalized = normalizeTocArtifacts(rows);
+    normalized._detectedVeevaExport = isVeevaFormat;
+    return normalized;
   }
 
   function normalizeLevel(raw) {
     const s = String(raw || '').trim().toLowerCase();
-    if (s.includes('trial') || s.includes('study')) return 'Trial';
+    if (s.includes('site')) return 'Site';
     if (s.includes('country')) return 'Country';
+    if (s.includes('trial') || s.includes('study') || s.includes('general')) return 'Trial';
     return 'Site';
   }
 
@@ -261,21 +308,29 @@
       const num = String(a.artifactNumber || '01.99.01').trim();
       const zId = String(a.zoneId || num.split('.')[0] || '01').padStart(2, '0');
       const zMeta = DIA_ZONES.find((z) => z.zoneId === zId);
+      const zoneName = String(a.zoneName || (zMeta ? zMeta.zoneName : 'Custom Zone'));
+      const sectionName = String(a.sectionName || 'General');
+      const artifactName = String(a.artifactName || 'Untitled Artifact');
       return {
         artifactNumber: num,
         zoneId: zId,
-        zoneName: String(a.zoneName || (zMeta ? zMeta.zoneName : 'Custom Zone')),
+        zoneName,
         sectionId: String(a.sectionId || num.split('.').slice(0, 2).join('.') || `${zId}.01`),
-        sectionName: String(a.sectionName || 'General'),
-        artifactName: String(a.artifactName || 'Untitled Artifact'),
+        sectionName,
+        artifactName,
+        veevaType: String(a.veevaType || zoneName),
+        veevaSubtype: String(a.veevaSubtype || sectionName),
+        veevaClassification: String(a.veevaClassification || artifactName),
+        veevaLifecycle: String(a.veevaLifecycle || 'TMF Document Lifecycle'),
+        isVeevaMirrored: Boolean(a.isVeevaMirrored),
         shortCode: String(a.shortCode || 'DOC').toUpperCase(),
         level: normalizeLevel(a.level),
         core: a.core !== false,
         expires: Boolean(a.expires),
-        reconcileRole: a.reconcileRole || inferReconcileRole(num, a.artifactName),
+        reconcileRole: a.reconcileRole || inferReconcileRole(num, artifactName),
         keywords: Array.isArray(a.keywords) && a.keywords.length > 0
           ? a.keywords
-          : String(a.artifactName || '').toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length > 2),
+          : `${artifactName} ${a.veevaClassification || ''}`.toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length > 2),
       };
     });
   }
@@ -283,7 +338,7 @@
   function inferReconcileRole(num, name) {
     const n = `${num} ${name || ''}`.toLowerCase();
     if (num === '05.02.18' || n.includes('delegation') || n.includes('doa')) return 'DOA';
-    if (num === '05.02.02' || n.includes('1572') || n.includes('statement of investigator')) return '1572';
+    if (num === '05.02.02' || n.includes('1572') || n.includes('statement of investigator') || n.includes('investigator registration')) return '1572';
     if (num === '05.02.04' || n.includes('curriculum vitae') || /\bcv\b/.test(n)) return 'CV';
     if (num === '05.02.05' || n.includes('medical license') || n.includes('professional license')) return 'MED_LICENSE';
     if (num === '05.02.07' || n.includes('gcp') || n.includes('training')) return 'GCP';
@@ -292,7 +347,11 @@
   }
 
   function serializeTocToCsv(artifacts) {
-    const header = ['ArtifactNumber', 'ZoneId', 'ZoneName', 'SectionId', 'SectionName', 'ArtifactName', 'ShortCode', 'Level', 'CoreRequired', 'HasExpiration'];
+    const header = [
+      'type__v', 'subtype__v', 'classification__v', 'ArtifactNumber',
+      'ZoneId', 'ZoneName', 'SectionId', 'SectionName', 'ArtifactName',
+      'ShortCode', 'HierarchyLevel', 'lifecycle__v', 'EDLRequired', 'HasExpiration',
+    ];
     const escCsv = (v) => {
       const s = String(v == null ? '' : v);
       return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
@@ -300,8 +359,49 @@
     const rows = [header.join(',')];
     (artifacts || []).forEach((a) => {
       rows.push([
-        a.artifactNumber, a.zoneId, a.zoneName, a.sectionId, a.sectionName,
-        a.artifactName, a.shortCode, a.level, a.core ? 'Yes' : 'No', a.expires ? 'Yes' : 'No',
+        a.veevaType || a.zoneName,
+        a.veevaSubtype || a.sectionName,
+        a.veevaClassification || a.artifactName,
+        a.artifactNumber,
+        a.zoneId,
+        a.zoneName,
+        a.sectionId,
+        a.sectionName,
+        a.artifactName,
+        a.shortCode,
+        a.level === 'Site' ? 'Study Site' : (a.level === 'Country' ? 'Study Country' : 'Study'),
+        a.veevaLifecycle || 'TMF Document Lifecycle',
+        a.core ? 'Yes' : 'No',
+        a.expires ? 'Yes' : 'No',
+      ].map(escCsv).join(','));
+    });
+    return rows.join('\n');
+  }
+
+  // Generates an authentic Veeva Vault Clinical eTMF Index / EDL CSV Export for 1-click mirroring or template download
+  function generateSampleVeevaVaultIndexCsv() {
+    const base = cloneDefaultToc();
+    const header = ['type__v', 'subtype__v', 'classification__v', 'artifact_number__c', 'Hierarchy Level', 'lifecycle__v', 'EDL Required', 'Expiration Required', 'ShortCode'];
+    const escCsv = (v) => {
+      const s = String(v == null ? '' : v);
+      return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+    };
+    const rows = [header.join(',')];
+    base.forEach((a) => {
+      const vType = `${a.zoneId}. ${a.zoneName}`;
+      const vSub = `${a.sectionId} ${a.sectionName}`;
+      const vClass = a.artifactName;
+      const vLevel = a.level === 'Site' ? 'Study Site' : (a.level === 'Country' ? 'Study Country' : 'Study');
+      rows.push([
+        vType,
+        vSub,
+        vClass,
+        a.artifactNumber,
+        vLevel,
+        'TMF Document Lifecycle',
+        a.core ? 'Yes' : 'No',
+        a.expires ? 'Yes' : 'No',
+        a.shortCode,
       ].map(escCsv).join(','));
     });
     return rows.join('\n');
@@ -336,13 +436,18 @@
     return parts.filter(Boolean).join('_') + '.' + ext;
   }
 
-  // Maps any DIA / Custom TMF Artifact + Record Metadata into Veeva Vault Clinical (eTMF) 3-Tier Document Hierarchy
-  function mapDiaToVeevaHierarchy(docOrMeta, studyCode) {
+  // Maps any DIA / Mirrored Veeva TMF Artifact + Record Metadata into exact Veeva Vault Clinical 3-Tier Document Hierarchy
+  function mapDiaToVeevaHierarchy(docOrMeta, studyCode, studyToc) {
+    const tocList = Array.isArray(studyToc) ? studyToc : DEFAULT_DIA_ARTIFACTS;
+    const matchedToc = tocList.find((a) => a.artifactNumber === docOrMeta.artifactNumber);
     const zoneId = String(docOrMeta.zoneId || String(docOrMeta.artifactNumber || '01').split('.')[0] || '01').padStart(2, '0');
     const zoneLookup = DIA_ZONES.find((z) => z.zoneId === zoneId);
-    const typeV = docOrMeta.zoneName || (zoneLookup ? zoneLookup.zoneName : 'Trial Management');
-    const subtypeV = docOrMeta.sectionName || 'General Documentation';
-    const classificationV = docOrMeta.artifactName || 'Regulatory Document';
+
+    const typeV = docOrMeta.veevaType || (matchedToc && matchedToc.veevaType) || docOrMeta.zoneName || (zoneLookup ? zoneLookup.zoneName : 'Trial Management');
+    const subtypeV = docOrMeta.veevaSubtype || (matchedToc && matchedToc.veevaSubtype) || docOrMeta.sectionName || 'General Documentation';
+    const classificationV = docOrMeta.veevaClassification || (matchedToc && matchedToc.veevaClassification) || docOrMeta.artifactName || 'Regulatory Document';
+    const lifecycleV = docOrMeta.veevaLifecycle || (matchedToc && matchedToc.veevaLifecycle) || 'TMF Document Lifecycle';
+
     const rawVer = String(docOrMeta.version || '1.0').replace(/^v/i, '');
     const verParts = rawVer.split('.');
     const majorVer = parseInt(verParts[0] || '1', 10) || 1;
@@ -350,15 +455,23 @@
     const sha = String(docOrMeta.sha256 || '').slice(0, 16) || 'unhashed';
     const stCode = studyCode || docOrMeta.studyCode || 'STUDY';
 
+    // Validate required Veeva picklist completeness before MCP write
+    const missingRequired = [];
+    if (!typeV || !classificationV) missingRequired.push('type__v / classification__v');
+    if (docOrMeta.level === 'Site' && !docOrMeta.siteNumber) missingRequired.push('site__v (Site Number)');
+    if ((docOrMeta.level === 'Site' || docOrMeta.level === 'Country') && !docOrMeta.country) missingRequired.push('study_country__v (Country)');
+    if (matchedToc && matchedToc.expires && !docOrMeta.expirationDate) missingRequired.push('expiration_date__c (Credential Expiry)');
+
     return {
       type__v: typeV,
       subtype__v: subtypeV,
       classification__v: classificationV,
-      lifecycle__v: 'TMF Document Lifecycle',
+      lifecycle__v: lifecycleV,
+      status__v: docOrMeta.veevaTargetState || 'Approved',
       name__v: docOrMeta.canonicalFileName || docOrMeta.originalFileName || 'TMF_Document.pdf',
       title__v: docOrMeta.description || classificationV,
       study__v: stCode,
-      study_country__v: docOrMeta.country || (docOrMeta.level === 'Trial' ? '' : ''),
+      study_country__v: docOrMeta.country || '',
       site__v: docOrMeta.siteNumber || '',
       artifact_number__c: docOrMeta.artifactNumber || '',
       major_version_number__v: majorVer,
@@ -367,6 +480,8 @@
       expiration_date__c: docOrMeta.expirationDate || '',
       investigator_or_staff__c: docOrMeta.personName || docOrMeta.piName || '',
       external_id__v: `PTMF-${stCode}-${sha}`,
+      validationReady: missingRequired.length === 0,
+      missingRequiredFields: missingRequired,
     };
   }
 
@@ -379,6 +494,7 @@
     parseCustomTocFile,
     normalizeTocArtifacts,
     serializeTocToCsv,
+    generateSampleVeevaVaultIndexCsv,
     buildCanonicalFileName,
     mapDiaToVeevaHierarchy,
   };
