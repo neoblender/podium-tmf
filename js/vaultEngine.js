@@ -187,19 +187,21 @@
   }
 
   function generateRegulatoryPdfBytes(doc, study) {
+    const meta = doc.proposed || doc;
     const sig = doc.part11Signature || {};
-    const statusLabel = doc.lifecycleStatus || 'Effective';
-    const blindingLabel = doc.blindingAccess === 'unblinded' ? 'UNBLINDED RESTRICTED' : 'Blinded / Standard';
+    const isHeld = Array.isArray(doc.failedChecks) && doc.failedChecks.length > 0;
+    const statusLabel = doc.lifecycleStatus || (isHeld ? 'Quarantined in Holding Pen' : (doc.proposed ? 'Staged Ready Queue' : 'Effective'));
+    const blindingLabel = (meta.blindingAccess || doc.blindingAccess) === 'unblinded' ? 'UNBLINDED RESTRICTED' : 'Blinded / Standard';
     const metaRows = [
-      ['Study / Sponsor', `${study ? study.code : (doc.studyCode || 'STUDY')}  |  ${study ? study.sponsor : 'Sponsor'}`],
-      ['Canonical File Name', doc.canonicalFileName || doc.originalFileName],
-      ['DIA TMF Classification', `Zone ${doc.zoneId || '01'} (${doc.zoneName || ''}) -> ${doc.artifactNumber || ''} ${doc.artifactName || ''}`],
-      ['Scope / Site / PI', `${doc.level || 'Trial'}${doc.siteNumber ? `  |  Site ${doc.siteNumber} (${doc.country || ''})  |  PI: ${doc.piName || ''}` : (doc.country ? `  |  ${doc.country}` : '')}`],
-      ['Credentialed Person', `${doc.personName || '-'} ${doc.personRole ? `(${doc.personRole})` : ''}`],
-      ['Version & Lifecycle', `v${doc.version || '1.0'}  |  Status: ${statusLabel.toUpperCase()}  |  Blinding: ${blindingLabel}`],
-      ['Effective / Expiry', `Document Date: ${doc.documentDate || '-'}  |  Expiration Date: ${doc.expirationDate || 'Non-Expiring'}`],
+      ['Study / Sponsor', `${study ? study.code : (meta.studyCode || 'STUDY')}  |  ${study ? study.sponsor : 'Sponsor'}`],
+      ['Source / Canonical File', doc.originalFileName || meta.canonicalFileName],
+      ['DIA TMF Classification', `Zone ${meta.zoneId || '01'} (${meta.zoneName || ''}) -> ${meta.artifactNumber || ''} ${meta.artifactName || ''}`],
+      ['Scope / Site / PI', `${meta.level || 'Trial'}${meta.siteNumber ? `  |  Site ${meta.siteNumber} (${meta.country || ''})  |  PI: ${meta.piName || ''}` : (meta.country ? `  |  ${meta.country}` : '')}`],
+      ['Credentialed Person', `${meta.personName || '-'} ${meta.personRole ? `(${meta.personRole})` : ''}`],
+      ['Version & Lifecycle', `v${meta.version || '1.0'}  |  Status: ${statusLabel.toUpperCase()}  |  Blinding: ${blindingLabel}`],
+      ['Effective / Expiry', `Document Date: ${meta.documentDate || '-'}  |  Expiration Date: ${meta.expirationDate || 'Non-Expiring'}`],
     ];
-    const bodyLines = wrapLines(doc.extractedText || doc.description || 'Official eTMF Regulatory Source Document', 86);
+    const bodyLines = wrapLines(doc.extractedText || meta.description || 'Official eTMF Regulatory Source Document', 86);
     const sealLines = sig.printedName
       ? [
           `Printed Signer: ${sig.printedName} (${sig.email || ''})  |  Role: ${sig.role || 'TMF Approver'}`,
@@ -208,17 +210,17 @@
           `Immutable WORM Content SHA-256: ${doc.sha256 || ''}`,
         ]
       : [
-          `Pre-Filing Staging / Holding Preview  |  Intake SHA-256: ${doc.sha256 || ''}`,
+          `${statusLabel}  |  Intake SHA-256: ${doc.sha256 || ''}`,
         ];
 
     return compileMultiPagePdfBytes({
-      headerBadge: `PODIUM TMF OFFICIAL VAULT  |  ${(study && study.code) || doc.studyCode || 'eTMF'}  |  ${statusLabel.toUpperCase()}`,
-      title: `${doc.artifactNumber || ''} — ${doc.artifactName || doc.originalFileName || 'Regulatory Record'}`,
-      subtitle: doc.description || '',
+      headerBadge: `PODIUM TMF DOCUMENT INSPECTOR  |  ${(study && study.code) || meta.studyCode || 'eTMF'}  |  ${statusLabel.toUpperCase()}`,
+      title: `${meta.artifactNumber || ''} — ${doc.originalFileName || meta.artifactName || 'Regulatory Record'}`,
+      subtitle: meta.description || '',
       metaRows,
       bodyLines,
       sealLines,
-      footerLeft: `Podium TMF Authoritative Vault  |  ${doc.canonicalFileName || doc.originalFileName}  |  SHA-256: ${String(doc.sha256 || '').slice(0, 24)}...`,
+      footerLeft: `Podium TMF  |  ${doc.originalFileName || meta.canonicalFileName}  |  SHA-256: ${String(doc.sha256 || '').slice(0, 24)}...`,
     });
   }
 
@@ -351,7 +353,7 @@
     // 1. Check local IndexedDB WORM store
     try {
       const db = await openVaultIdb();
-      if (db && doc.binaryStored) {
+      if (db && doc.sha256) {
         const hit = await new Promise((resolve) => {
           const tx = db.transaction(IDB_STORE, 'readonly');
           const req = tx.objectStore(IDB_STORE).get(wormKey);

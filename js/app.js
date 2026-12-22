@@ -117,6 +117,7 @@
   function openModal(html, opts) {
     const bd = document.getElementById('modalBackdrop');
     const dlg = document.getElementById('modalDialog');
+    dlg.classList.remove('modal-qc-inspector');
     dlg.classList.toggle('modal-wide', Boolean(opts && opts.wide));
     dlg.innerHTML = html;
     bd.classList.remove('hidden');
@@ -127,6 +128,8 @@
       try { URL.revokeObjectURL(state.activePdfObjectUrl); } catch (_e) {}
       state.activePdfObjectUrl = null;
     }
+    const dlg = document.getElementById('modalDialog');
+    if (dlg) dlg.classList.remove('modal-qc-inspector', 'modal-wide');
     document.getElementById('modalBackdrop').classList.add('hidden');
   }
 
@@ -198,6 +201,29 @@
       }
       const buf = await file.arrayBuffer();
       const bytes = new Uint8Array(buf);
+
+      // 1. For PDFs, use Mozilla PDF.js to decompress digital text streams AND rasterize image-only scans for Claude Vision!
+      if (low.endsWith('.pdf') && window.TMF_DOC_INSPECTOR) {
+        const pdfRes = await window.TMF_DOC_INSPECTOR.extractPdfTextAndScanImages(bytes);
+        if (pdfRes.pageImages && pdfRes.pageImages.length > 0) {
+          file._extractedPageImages = pdfRes.pageImages;
+        }
+        if (pdfRes.text && pdfRes.text.trim().length > 40) {
+          return pdfRes.text;
+        }
+      }
+
+      // 2. For PNG / JPEG single-page scans, attach base64 image directly for Claude Vision
+      if (/\.(png|jpg|jpeg|webp)$/i.test(low)) {
+        let bin = '';
+        for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+        file._extractedPageImages = [{
+          pageNumber: 1,
+          mediaType: file.type || (low.endsWith('.png') ? 'image/png' : 'image/jpeg'),
+          base64: btoa(bin),
+        }];
+      }
+
       const latin = new TextDecoder('latin1').decode(bytes.slice(0, 260000));
       // Pull printable ASCII sequences from PDF / DOCX streams
       const chunks = latin.match(/[A-Za-z0-9.,:;()/#@&'"_\-\s]{6,}/g) || [];
@@ -261,12 +287,16 @@
       customRules: (study.customRules || []).filter((r) => r.enabled !== false),
       fileName: opts.relativePath || fileName,
       extractedText: effectiveText.slice(0, 14000),
+      pageImages: Array.isArray(opts.pageImages) ? opts.pageImages : undefined,
     });
 
     if (!analysis || !analysis.proposed) {
       analysis = window.TMF_API.runDeterministicClassifyAndQc(study, opts.relativePath || fileName, effectiveText, sha256);
     } else {
       analysis.sha256 = sha256;
+      if (analysis.ocrTextFromVision && String(analysis.ocrTextFromVision).trim().length > 20) {
+        contentText = String(analysis.ocrTextFromVision).trim();
+      }
     }
     analysis.proposed.blindingAccess = inferredBlinding;
     if (opts.presetOverrides) {
@@ -370,6 +400,7 @@
         bytesUint8,
         mimeType: f.type || (f.name.toLowerCase().endsWith('.pdf') ? 'application/pdf' : 'application/octet-stream'),
         presetOverrides,
+        pageImages: f._extractedPageImages,
       });
     }
   }
@@ -1297,6 +1328,24 @@
     };
   }
 
+  function openHoldingOrStagingVisualInspector(study, item, bucket, initialCheckIndex) {
+    if (!window.TMF_DOC_INSPECTOR) {
+      showToast('Visual Document Inspector is still loading.', 'warning');
+      return;
+    }
+    window.TMF_DOC_INSPECTOR.openVisualQcInspector({
+      study,
+      item,
+      bucket,
+      initialCheckIndex,
+      showToast,
+      onPersistStudy: () => persistActiveStudy(),
+      onApplyVisionOcrAndReRunQc: async (visionOcrText) => {
+        await promoteRemediatedHoldingItem(study, item, item.originalFileName, visionOcrText);
+      },
+    });
+  }
+
   // ==========================================================================
   // VIEW 2: REMEDIATION HOLDING PEN (FAILED QC EXCEPTIONS)
   // ==========================================================================
@@ -1358,20 +1407,27 @@
         <!-- Right Remediation Inspector -->
         <div class="card">
           <div class="card-header">
-            <div>
+            <div style="flex:1">
               <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
                 <span class="badge badge-rose">🛑 QUARANTINED IN HOLDING PEN</span>
                 <span class="badge badge-slate badge-mono">Detected Artifact ${esc(sel.proposed.artifactNumber)} · ${esc(sel.proposed.artifactName)}</span>
               </div>
-              <h2 class="card-title" style="margin-top:6px">${esc(sel.originalFileName)}</h2>
+              <h2 class="card-title clickable-doc-title" id="btnOpenHoldingDocTitle" style="margin-top:6px" title="Click to open document &amp; visually pinpoint all ${sel.failedChecks.length} flagged QC issues">
+                <span>📄 ${esc(sel.originalFileName)}</span>
+                <span class="title-inspect-chip">🔍 Click to View &amp; Pinpoint Issues</span>
+              </h2>
               <p class="card-sub">Ingested ${esc(sel.ingestedAtUtc.replace('T', ' ').slice(0, 16))} UTC via ${esc(sel.ingestedBy)} · SHA-256: <code>${esc(sel.sha256.slice(0, 20))}…</code></p>
             </div>
+            <button type="button" id="btnOpenHoldingInspectorTop" class="btn btn-primary btn-sm">🔍 View Document &amp; Highlight Issues (${sel.failedChecks.length})</button>
           </div>
           <div class="card-body">
-            <h3 style="margin:0 0 10px;font-size:13.5px">🚨 Flagged ALCOA+ &amp; Study Rule Deficiencies (${sel.failedChecks.length})</h3>
-            ${sel.failedChecks.map((fc) => `
+            <h3 style="margin:0 0 10px;font-size:13.5px">🚨 Flagged ALCOA+ &amp; Study Rule Deficiencies (${sel.failedChecks.length}) — <span style="font-weight:500;font-size:12px;color:#64748b">Click the document title above or "🎯 Locate on Document" on any issue</span></h3>
+            ${sel.failedChecks.map((fc, fcIdx) => `
               <div class="finding-box">
-                <h4>[${esc(fc.checkId)} · ${esc(fc.pillar)}] ${esc(fc.title)}</h4>
+                <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px;flex-wrap:wrap">
+                  <h4 style="margin:0">[#${fcIdx + 1} · ${esc(fc.checkId)} · ${esc(fc.pillar)}] ${esc(fc.title)}</h4>
+                  <button type="button" class="btn btn-outline btn-sm" style="background:#fff;border-color:#fda4af;color:#be123c;padding:3px 9px;font-size:11.3px" data-locate-holding-issue="${fcIdx + 1}">🎯 Locate on Document →</button>
+                </div>
                 <p>${esc(fc.detail)}</p>
                 <div class="finding-hint"><strong>💡 AI Remediation Action:</strong> ${esc(fc.remediationHint || 'Obtain corrected document and re-run QC.')}</div>
               </div>
@@ -1427,6 +1483,22 @@
       el.addEventListener('click', () => {
         state.selectedHoldingId = el.dataset.selectHolding;
         renderAll();
+      });
+      el.addEventListener('dblclick', () => {
+        const picked = list.find((h) => h.id === el.dataset.selectHolding);
+        if (picked) openHoldingOrStagingVisualInspector(study, picked, 'holding', 1);
+      });
+    });
+
+    document.getElementById('btnOpenHoldingDocTitle')?.addEventListener('click', () => {
+      openHoldingOrStagingVisualInspector(study, sel, 'holding', 1);
+    });
+    document.getElementById('btnOpenHoldingInspectorTop')?.addEventListener('click', () => {
+      openHoldingOrStagingVisualInspector(study, sel, 'holding', 1);
+    });
+    root.querySelectorAll('[data-locate-holding-issue]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        openHoldingOrStagingVisualInspector(study, sel, 'holding', Number(btn.dataset.locateHoldingIssue) || 1);
       });
     });
 
@@ -1720,15 +1792,19 @@
         <!-- Right Proposed Classification & Metadata Inspector -->
         <div class="card">
           <div class="card-header">
-            <div>
+            <div style="flex:1">
               <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
                 <span class="badge badge-emerald">✓ ${(sel.qcResults || []).length}/${(sel.qcResults || []).length} ALCOA+ &amp; Study Checks Passed</span>
                 <span class="badge badge-indigo">AI Match Confidence: ${sel.aiConfidence || 98}%</span>
                 <span class="badge badge-slate badge-mono">SHA-256: ${esc(sel.sha256.slice(0, 16))}…</span>
               </div>
-              <h2 class="card-title" style="margin-top:6px">${esc(sel.originalFileName)}</h2>
+              <h2 class="card-title clickable-doc-title" id="btnOpenStagingDocTitle" style="margin-top:6px" title="Click to preview original document &amp; verified ALCOA+ anchors">
+                <span>📄 ${esc(sel.originalFileName)}</span>
+                <span class="title-inspect-chip">🔍 Preview Document</span>
+              </h2>
               <p class="card-sub"><strong>AI Classification Rationale:</strong> ${esc(sel.aiRationale)}</p>
             </div>
+            <button type="button" id="btnOpenStagingInspectorTop" class="btn btn-outline btn-sm">🔍 View Document</button>
           </div>
 
           <div class="card-body">
@@ -1898,6 +1974,13 @@
         if (picked) state.stagingDraft = { ...JSON.parse(JSON.stringify(picked.proposed)), _sourceId: picked.id };
         renderAll();
       });
+    });
+
+    document.getElementById('btnOpenStagingDocTitle')?.addEventListener('click', () => {
+      openHoldingOrStagingVisualInspector(study, sel, 'staging', 1);
+    });
+    document.getElementById('btnOpenStagingInspectorTop')?.addEventListener('click', () => {
+      openHoldingOrStagingVisualInspector(study, sel, 'staging', 1);
     });
 
     const syncDraftFromInputs = (rebuildName = false) => {
@@ -5087,9 +5170,16 @@
       window.TMF_FOLDER_WATCHER.initCallbacks({
         onAutoIngestFile: async (evt) => {
           let text = evt.extractedText || '';
+          let pageImages = undefined;
           if (!text && evt.fileObj) {
             text = await extractReadableTextFromFile(evt.fileObj);
-          } else if (!text && evt.bytesUint8) {
+            pageImages = evt.fileObj._extractedPageImages;
+          } else if (evt.bytesUint8 && String(evt.fileName || '').toLowerCase().endsWith('.pdf') && window.TMF_DOC_INSPECTOR) {
+            const pdfRes = await window.TMF_DOC_INSPECTOR.extractPdfTextAndScanImages(evt.bytesUint8);
+            if (pdfRes.text && pdfRes.text.trim().length > 40) text = pdfRes.text;
+            if (pdfRes.pageImages && pdfRes.pageImages.length > 0) pageImages = pdfRes.pageImages;
+          }
+          if (!text && evt.bytesUint8) {
             text = new TextDecoder('latin1').decode(evt.bytesUint8.slice(0, 60000));
           }
           await ingestDocumentPayload(evt.fileName, text, evt.fileSizeKb, evt.sourceLabel, {
@@ -5098,6 +5188,7 @@
             bytesUint8: evt.bytesUint8,
             mimeType: evt.mimeType,
             precomputedSha256: evt.precomputedSha256,
+            pageImages,
             silentBackground: true,
           });
         },
