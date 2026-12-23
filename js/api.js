@@ -177,16 +177,39 @@
   }
 
   async function loadStudies() {
+    const sampleList = window.TMF_SAMPLE_DATA.buildSampleStudies();
     if (mode === 'netlify') {
       const res = await apiFetch('/api/studies', { method: 'GET' });
-      if (Array.isArray(res.studies) && res.studies.length > 0) return res.studies;
-      const seeded = window.TMF_SAMPLE_DATA.buildSampleStudies();
-      try {
-        await apiFetch('/api/studies', { method: 'POST', body: JSON.stringify({ studies: seeded }) });
-      } catch (_e) { /* ignore if read-only */ }
-      return seeded;
+      const current = Array.isArray(res.studies) ? res.studies : [];
+      if (current.length === 0) {
+        try {
+          await apiFetch('/api/studies?insertOnly=1', { method: 'POST', body: JSON.stringify({ studies: sampleList }) });
+          const afterSeed = await apiFetch('/api/studies', { method: 'GET' });
+          if (Array.isArray(afterSeed.studies) && afterSeed.studies.length > 0) return afterSeed.studies;
+        } catch (_e) { /* ignore if read-only */ }
+        return sampleList;
+      }
+      // Non-destructively ensure new baseline sample studies (such as CRD-405 VALOR-HF) exist in cloud DB without overwriting existing studies (e.g. RLX.CHF.003)
+      const existingCodes = new Set(current.map((s) => String(s.code || '').toUpperCase()));
+      const missingNewSamples = sampleList.filter((s) => s.code === 'CRD-405' && !existingCodes.has('CRD-405'));
+      if (missingNewSamples.length > 0) {
+        try {
+          await apiFetch('/api/studies?insertOnly=1', { method: 'POST', body: JSON.stringify({ studies: missingNewSamples }) });
+          const refreshed = await apiFetch('/api/studies', { method: 'GET' });
+          if (Array.isArray(refreshed.studies) && refreshed.studies.length > 0) return refreshed.studies;
+        } catch (_e) { /* ignore if read-only or filtered out by user permissions */ }
+      }
+      return current;
     }
-    return loadLocal(LS_STUDIES, () => window.TMF_SAMPLE_DATA.buildSampleStudies());
+    const localStudies = loadLocal(LS_STUDIES, () => sampleList);
+    if (Array.isArray(localStudies) && !localStudies.some((s) => s.code === 'CRD-405')) {
+      const crd = sampleList.find((s) => s.code === 'CRD-405');
+      if (crd) {
+        localStudies.push(crd);
+        saveLocal(LS_STUDIES, localStudies);
+      }
+    }
+    return localStudies;
   }
 
   async function saveStudy(study, allStudies) {
@@ -503,6 +526,11 @@
       { name: 'Dr. Owen Brooks, PharmD', role: 'Investigational Pharmacist', match: /owen\s+brooks/i },
       { name: 'Prof. Dr. Lukas Weber, MD', role: 'Principal Investigator', match: /lukas\s+weber/i },
       { name: 'Dr. Rebecca Lin, MD', role: 'Principal Investigator', match: /rebecca\s+lin/i },
+      { name: 'Dr. Arthur Pendelton, MD, FACC', role: 'Principal Investigator', match: /arthur\s+pendelton/i },
+      { name: 'Dr. Nadia Solis, MD', role: 'Sub-Investigator', match: /nadia\s+solis/i },
+      { name: 'Dr. Trevor Malik, MD', role: 'Sub-Investigator', match: /trevor\s+malik/i },
+      { name: 'Dr. Camille Bouchard, MD, FRCPC', role: 'Principal Investigator', match: /camille\s+bouchard/i },
+      { name: 'Prof. Alistair Graham, MD, FRCP', role: 'Principal Investigator', match: /alistair\s+graham/i },
     ];
     let personName = '';
     let personRole = '';
@@ -554,7 +582,7 @@
     const hasBlankDate = /date\s*:\s*\[?(?:blank|missing|none)/i.test(hay);
 
     // Check wrong study code
-    const codeMentionMatches = hay.match(/\b(?:ONC|IMM|CNS|CVM)-[0-9]{3}\b/gi) || [];
+    const codeMentionMatches = hay.match(/\b(?:ONC|IMM|CNS|CVM|CRD)-[0-9]{3}\b/gi) || [];
     const wrongCodes = Array.from(new Set(codeMentionMatches.map((c) => c.toUpperCase()))).filter((c) => c !== study.code.toUpperCase());
 
     const activeAlcoa = (study.alcoaChecks || ref.DEFAULT_ALCOA_CHECKS).filter((c) => c.enabled !== false);

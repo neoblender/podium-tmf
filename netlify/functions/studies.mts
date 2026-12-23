@@ -30,17 +30,27 @@ export default async (req: Request, context: Context) => {
     }
 
     if (req.method === "POST" && !studyId) {
+      const url = new URL(req.url);
+      const insertOnly = url.searchParams.get("insertOnly") === "1";
       const body = (await req.json()) as Record<string, unknown>;
       const list = Array.isArray(body.studies) ? body.studies : (body.study ? [body.study] : []);
       for (const st of list as Record<string, unknown>[]) {
         const id = String(st.id || "");
         const code = String(st.code || "STUDY");
         if (!id) continue;
-        await db.sql`
-          INSERT INTO tmf_studies (id, code, data, updated_by, updated_at)
-          VALUES (${id}, ${code}, ${JSON.stringify(st)}::jsonb, ${user.email}, NOW())
-          ON CONFLICT (id) DO UPDATE SET code = EXCLUDED.code, data = EXCLUDED.data, updated_by = EXCLUDED.updated_by, updated_at = NOW()
-        `;
+        if (insertOnly) {
+          await db.sql`
+            INSERT INTO tmf_studies (id, code, data, updated_by, updated_at)
+            VALUES (${id}, ${code}, ${JSON.stringify(st)}::jsonb, ${user.email}, NOW())
+            ON CONFLICT (id) DO NOTHING
+          `;
+        } else {
+          await db.sql`
+            INSERT INTO tmf_studies (id, code, data, updated_by, updated_at)
+            VALUES (${id}, ${code}, ${JSON.stringify(st)}::jsonb, ${user.email}, NOW())
+            ON CONFLICT (id) DO UPDATE SET code = EXCLUDED.code, data = EXCLUDED.data, updated_by = EXCLUDED.updated_by, updated_at = NOW()
+          `;
+        }
       }
       return jsonResponse({ ok: true }, 201);
     }
