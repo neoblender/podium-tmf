@@ -1092,6 +1092,8 @@
 
   window.TMF_API = {
     getMode: () => mode,
+    getPeerSsoToken: () => peerSsoToken,
+    decorateSuiteUrl,
     getEnvStatus: () => envStatus,
     sha256Hex,
     initSession,

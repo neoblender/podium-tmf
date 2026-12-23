@@ -269,6 +269,28 @@ export default async (req: Request, _context: Context) => {
       );
     }
 
+    if (path === "/api/auth/sync-local-profile" && req.method === "POST") {
+      const user = await getCurrentUser(req);
+      if (!user) return jsonResponse({ error: "Unauthorized" }, 401);
+      const b = (await req.json().catch(() => ({}))) as Record<string, string>;
+      const firstName = String(b.firstName || "").trim();
+      const lastName = String(b.lastName || "").trim();
+      const jobTitle = String(b.jobTitle || "").trim();
+      const newPassword = String(b.newPassword || "");
+      if (firstName && lastName) {
+        await db.sql`
+          UPDATE users
+          SET first_name = ${firstName}, last_name = ${lastName},
+              functional_title = CASE WHEN ${jobTitle} <> '' THEN ${jobTitle} ELSE functional_title END
+          WHERE id = ${user.id}
+        `;
+      }
+      if (newPassword && newPassword.length >= 8) {
+        await db.sql`UPDATE users SET password_hash = ${hashPassword(newPassword)} WHERE id = ${user.id}`;
+      }
+      return jsonResponse({ ok: true });
+    }
+
     if (path === "/api/auth/logout" && req.method === "POST") {
       return jsonResponse({ ok: true }, 200, { "set-cookie": buildClearCookie(req) });
     }
@@ -280,5 +302,5 @@ export default async (req: Request, _context: Context) => {
 };
 
 export const config: Config = {
-  path: ["/api/auth/me", "/api/auth/setup", "/api/auth/login", "/api/auth/sso-exchange", "/api/auth/logout"],
+  path: ["/api/auth/me", "/api/auth/setup", "/api/auth/login", "/api/auth/sso-exchange", "/api/auth/sync-local-profile", "/api/auth/logout"],
 };
