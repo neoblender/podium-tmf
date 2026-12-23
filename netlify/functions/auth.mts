@@ -14,6 +14,80 @@ import {
   verifySuiteSsoToken,
 } from "./_lib/auth.mts";
 
+function signPeerSsoToken(opts: {
+  id: string;
+  email: string;
+  firstName: string;
+  lastName: string;
+  organization: string;
+  isAdmin: boolean;
+  isReadOnly?: boolean;
+  studyCodes?: string[] | null;
+}): string {
+  const secret = (Netlify.env.get("CADENCE_SSO_SECRET") || "").trim() || "cadence-clinical-suite-sso-key-2026";
+  const payload = {
+    sub: opts.id,
+    email: opts.email,
+    firstName: opts.firstName,
+    lastName: opts.lastName,
+    organization: opts.organization || "Cadence Clinical",
+    suiteRole: opts.isAdmin ? "super_admin" : (opts.isReadOnly ? "viewer" : "member"),
+    modules: { source: true, protocol: true, compliance: true, manuals: true, select: true, activate: true, tmf: true },
+    studyCodes: opts.isAdmin ? null : (opts.studyCodes && opts.studyCodes.length > 0 ? opts.studyCodes : null),
+    iat: Math.floor(Date.now() / 1000),
+    exp: Math.floor(Date.now() / 1000) + 43200,
+    nonce: crypto.randomBytes(8).toString("hex"),
+  };
+  const bodyB64 = Buffer.from(JSON.stringify(payload), "utf8").toString("base64url");
+  const sig = crypto.createHmac("sha256", secret).update(bodyB64).digest("base64url");
+  return `${bodyB64}.${sig}`;
+}
+
+async function verifyViaCadenceAdminLogin(email: string, password: string): Promise<{
+  email: string;
+  firstName: string;
+  lastName: string;
+  organization: string;
+  suiteRole: string;
+  studyCodes: string[] | null;
+} | null> {
+  try {
+    const resp = await fetch("https://cadenceclinical-admin.netlify.app/api/auth/login", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ email, password }),
+    });
+    if (!resp.ok) return null;
+    const data = (await resp.json()) as Record<string, unknown>;
+    const u = (data.user || {}) as Record<string, unknown>;
+    const suiteRole = String(u.suiteRole || "member");
+    const mods = (u.modules || {}) as Record<string, unknown>;
+    if (suiteRole !== "super_admin" && mods.tmf === false) return null;
+
+    let studyCodes: string[] | null = null;
+    const launchUrls = (data.launchUrls || {}) as Record<string, string>;
+    if (launchUrls.tmf && suiteRole !== "super_admin") {
+      try {
+        const sso = new URL(launchUrls.tmf).searchParams.get("sso") || "";
+        const claims = verifySuiteSsoToken(sso);
+        if (claims && Array.isArray(claims.studyCodes)) {
+          studyCodes = (claims.studyCodes as unknown[]).map((c) => String(c || "").trim()).filter(Boolean);
+        }
+      } catch { /* ignore */ }
+    }
+    return {
+      email: String(u.email || email).trim().toLowerCase(),
+      firstName: String(u.firstName || "User"),
+      lastName: String(u.lastName || ""),
+      organization: String(u.companyName || "Cadence Clinical"),
+      suiteRole,
+      studyCodes,
+    };
+  } catch {
+    return null;
+  }
+}
+
 export default async (req: Request, _context: Context) => {
   await ensureTmfTables();
   const db = getDatabase();
@@ -25,8 +99,21 @@ export default async (req: Request, _context: Context) => {
       const cntRows = await db.sql`SELECT COUNT(*)::int AS cnt FROM users`;
       const total = Number((cntRows[0] as Record<string, unknown>)?.cnt || 0);
       const user = total > 0 ? await getCurrentUser(req) : null;
+      const peerSsoToken = user
+        ? signPeerSsoToken({
+            id: user.id,
+            email: user.email,
+            firstName: user.firstName,
+            lastName: user.lastName,
+            organization: user.organization,
+            isAdmin: user.role === "admin",
+            isReadOnly: user.role === "read_only",
+            studyCodes: user.allowedStudyIds,
+          })
+        : "";
       return jsonResponse({
         user,
+        peerSsoToken,
         needsSetup: total === 0,
         envStatus: {
           aiConfigured: Boolean(Netlify.env.get("ANTHROPIC_API_KEY") || Netlify.env.get("ANTHROPIC_BASE_URL")),
@@ -68,30 +155,44 @@ export default async (req: Request, _context: Context) => {
       const email = String(b.email || "").trim().toLowerCase();
       const password = String(b.password || "");
       const rows = await db.sql`SELECT * FROM users WHERE LOWER(email) = ${email} LIMIT 1`;
-      if (!rows || rows.length === 0) {
-        return jsonResponse({ error: "Invalid email or password (or sign in via Podium Home SSO)." }, 401);
-      }
-      const r = rows[0] as Record<string, unknown>;
-      if (!r.active || !verifyPassword(password, String(r.password_hash || ""))) {
-        return jsonResponse({ error: "Invalid email or password." }, 401);
+      let r: Record<string, unknown> | null = rows && rows.length > 0 ? (rows[0] as Record<string, unknown>) : null;
+      if (r && !r.active) return jsonResponse({ error: "Account deactivated." }, 403);
+      if (!r || !verifyPassword(password, String(r.password_hash || ""))) {
+        const fed = await verifyViaCadenceAdminLogin(email, password);
+        if (!fed) return jsonResponse({ error: "Invalid email or password." }, 401);
+        const desiredRole = fed.suiteRole === "super_admin" ? "admin" : (fed.suiteRole === "viewer" ? "read_only" : "tmf_lead");
+        const allowedIds = desiredRole === "admin" ? null : (fed.studyCodes && fed.studyCodes.length > 0 ? fed.studyCodes : null);
+        const allowedJson = allowedIds ? JSON.stringify(allowedIds) : null;
+        const pwHash = hashPassword(password);
+        if (r) {
+          const eid = String(r.id);
+          await db.sql`UPDATE users SET password_hash = ${pwHash}, first_name = ${fed.firstName}, last_name = ${fed.lastName}, role = ${desiredRole}, organization = ${fed.organization}, allowed_study_ids = ${allowedJson}::jsonb, active = TRUE, last_login_at = NOW() WHERE id = ${eid}`;
+          r = { ...r, id: eid, email: fed.email, first_name: fed.firstName, last_name: fed.lastName, role: desiredRole, organization: fed.organization, active: true, allowed_study_ids: allowedIds };
+        } else {
+          const nid = "usr-" + crypto.randomUUID();
+          await db.sql`INSERT INTO users (id, email, password_hash, first_name, last_name, role, functional_title, organization, active, allowed_study_ids, last_login_at) VALUES (${nid}, ${fed.email}, ${pwHash}, ${fed.firstName}, ${fed.lastName}, ${desiredRole}, ${"TMF Quality & Regulatory Operations"}, ${fed.organization}, ${true}, ${allowedJson}::jsonb, NOW())`;
+          r = { id: nid, email: fed.email, first_name: fed.firstName, last_name: fed.lastName, role: desiredRole, functional_title: "TMF Quality & Regulatory Operations", organization: fed.organization, active: true, allowed_study_ids: allowedIds };
+        }
       }
       const id = String(r.id);
       const role = String(r.role || "tmf_lead");
       await db.sql`UPDATE users SET last_login_at = NOW() WHERE id = ${id}`;
       const tok = await createSession(id);
+      const uObj = {
+        id,
+        email: String(r.email),
+        firstName: String(r.first_name),
+        lastName: String(r.last_name),
+        role,
+        functionalTitle: String(r.functional_title || "TMF Specialist"),
+        organization: String(r.organization || ""),
+        active: true,
+        allowedStudyIds: parseAllowedIds(role, r.allowed_study_ids),
+      };
       return jsonResponse(
         {
-          user: {
-            id,
-            email: String(r.email),
-            firstName: String(r.first_name),
-            lastName: String(r.last_name),
-            role,
-            functionalTitle: String(r.functional_title || "TMF Specialist"),
-            organization: String(r.organization || ""),
-            active: true,
-            allowedStudyIds: parseAllowedIds(role, r.allowed_study_ids),
-          },
+          user: uObj,
+          peerSsoToken: signPeerSsoToken({ id, email: uObj.email, firstName: uObj.firstName, lastName: uObj.lastName, organization: uObj.organization, isAdmin: role === "admin", isReadOnly: role === "read_only", studyCodes: uObj.allowedStudyIds }),
         },
         200,
         { "set-cookie": buildCookie(tok, req) }
@@ -147,6 +248,7 @@ export default async (req: Request, _context: Context) => {
       }
 
       const tok = await createSession(userId);
+      const peerSsoToken = signPeerSsoToken({ id: userId, email, firstName, lastName, organization, isAdmin: finalRole === "admin", isReadOnly: finalRole === "read_only", studyCodes: allowedStudyIds });
       return jsonResponse(
         {
           user: {
@@ -160,6 +262,7 @@ export default async (req: Request, _context: Context) => {
             active: true,
             allowedStudyIds,
           },
+          peerSsoToken,
         },
         200,
         { "set-cookie": buildCookie(tok, req) }

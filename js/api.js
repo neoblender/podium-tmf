@@ -14,7 +14,32 @@
   const LS_MCP_KEYS = 'podium_tmf_local_mcp_keys_v1';
 
   let mode = 'local'; // 'netlify' | 'local'
+  let peerSsoToken = '';
   let envStatus = { aiConfigured: false };
+
+  function decorateSuiteUrl(rawUrl) {
+    if (!peerSsoToken || !rawUrl) return rawUrl;
+    try {
+      const u = new URL(rawUrl);
+      if (/\.netlify\.app$/i.test(u.hostname) && !u.searchParams.has('sso')) {
+        u.searchParams.set('sso', peerSsoToken);
+        return u.toString();
+      }
+    } catch (_e) {}
+    return rawUrl;
+  }
+
+  if (typeof document !== 'undefined') {
+    document.addEventListener('click', (e) => {
+      if (!peerSsoToken || !e.target || !e.target.closest) return;
+      const a = e.target.closest('a[href]');
+      if (!a) return;
+      const href = a.getAttribute('href') || '';
+      if (/^https:\/\/(podium-[a-z0-9-]+|sitepulse-ssu)\.netlify\.app/i.test(href)) {
+        a.href = decorateSuiteUrl(href);
+      }
+    }, true);
+  }
 
   async function sha256Hex(text) {
     const data = new TextEncoder().encode(String(text || ''));
@@ -83,6 +108,7 @@
       if (probe.ok && ct.includes('application/json')) {
         mode = 'netlify';
         let data = await probe.json();
+        if (data.peerSsoToken) peerSsoToken = data.peerSsoToken;
         envStatus = data.envStatus || { aiConfigured: false };
 
         if (ssoToken) {
@@ -91,6 +117,7 @@
               method: 'POST',
               body: JSON.stringify({ ssoToken }),
             });
+            if (ssoRes.peerSsoToken) peerSsoToken = ssoRes.peerSsoToken;
             window.history.replaceState({}, '', window.location.pathname);
             return { mode, user: ssoRes.user, needsSetup: false, envStatus };
           } catch (ssoErr) {
@@ -158,6 +185,7 @@
   async function login(email, password) {
     if (mode === 'netlify') {
       const res = await apiFetch('/api/auth/login', { method: 'POST', body: JSON.stringify({ email, password }) });
+      if (res.peerSsoToken) peerSsoToken = res.peerSsoToken;
       return res.user;
     }
     const users = loadLocal(LS_USERS, defaultLocalUsers);
